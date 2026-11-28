@@ -137,11 +137,12 @@ func (w *Workbench) SetModuleVisible(modID string, visible bool) {
 		if err := settings.SetHiddenModules(ctx, desired); err != nil {
 			saved, loadErr := settings.HiddenModules(ctx)
 			return func() {
+				w.setSettingError(modulesPreference, err)
 				if loadErr == nil && !w.settingWritePending(modulesPreference) {
 					w.applyHiddenModules(saved)
 				}
 			}
 		}
-		return nil
+		return func() { w.setSettingError(modulesPreference, nil) }
 	})
 }

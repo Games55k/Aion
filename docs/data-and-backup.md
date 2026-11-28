@@ -15,7 +15,7 @@ Aion 所有数据 100% 存储在本地设备，不依赖云服务。本文档说
 └── .updater-state.json  # 本机更新检查运行态（最近检查时间与已跳过版本，不随备份恢复覆盖）
 ```
 
-> 注：若自定义 `-data-dir` 路径过长导致超过本地 Socket 路径长度限制，本地 IPC Socket 会自动回退到系统临时目录下的专属目录（macOS 为 `0700` 权限的 `/tmp/aion-ipc-<uid>/`，Windows 为 `%TEMP%\aion-ipc\`），并沿用非符号链接校验。求职网站图标的本地磁盘缓存独立存放在系统用户缓存目录（macOS 为 `~/Library/Caches/Aion/favicons/`，Windows 为 `%LocalAppData%\Aion\favicons\`），不占用数据目录且不纳入备份包。
+> 注：若自定义 `-data-dir` 路径过长导致超过本地 Socket 路径长度限制，本地 IPC Socket 会自动回退到系统临时目录下的专属目录（macOS 为 `0700` 权限的 `/tmp/aion-ipc-<uid>/`，Windows 为 `%TEMP%\aion-ipc\`），并沿用非符号链接校验。求职网站图标的本地磁盘缓存独立存放在系统用户缓存目录（macOS 为 `~/Library/Caches/Aion/favicons/`，Windows 为 `%LocalAppData%\Aion\favicons\`），不占用数据目录且不纳入备份包。图标成功与失败记录共用最多 64 项内存缓存；失败冷却 5 分钟后在下次显示时重试。磁盘按最近使用时间淘汰生成的 PNG，最多保留 256 项，只接受不超过 512 KiB 的图标文件；缓存维护不持有业务数据锁。
 
 ## 本地受管附件
 

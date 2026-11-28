@@ -56,7 +56,7 @@ func main() {
 	}
 }
 
-func runMCP(args []string, in io.Reader, out io.Writer) error {
+func runMCP(args []string, in io.ReadCloser, out io.Writer) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	dataDir := fs.String("data-dir", "", "custom local data directory (defaults to ~/Library/Application Support/Aion)")

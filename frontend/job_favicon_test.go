@@ -11,6 +11,8 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -276,5 +278,108 @@ func TestJobAvatarFaviconAndMonogramInFocusAndJobsViews(t *testing.T) {
 	}
 	if len(wb.faviconCache) > maxFaviconCacheEntries {
 		t.Fatalf("favicon cache exceeded cap %d: got %d", maxFaviconCacheEntries, len(wb.faviconCache))
+	}
+}
+
+// Failed favicon hosts used to grow without a bound and never retry; they now share the LRU and retry after the injected cooldown.
+func TestFaviconFailuresAreBoundedAndRetry(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	queue := make(chan func(), 16)
+	calls := 0
+	succeed := false
+	bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 16, 16)))
+	_, w, _ := openTestWorkbench(t, t.TempDir(), Host{
+		Now:      func() time.Time { return now },
+		Dispatch: func(f func()) { queue <- f },
+		LoadFavicon: func(context.Context, string) (*ui.Bitmap, error) {
+			calls++
+			if succeed {
+				return bmp, nil
+			}
+			return nil, errors.New("offline")
+		},
+	})
+	for i := 0; i < maxFaviconCacheEntries+10; i++ {
+		w.FaviconBitmap(fmt.Sprintf("https://host-%d.example/jobs", i))
+		drainTestUI(w, queue)
+	}
+	if len(w.faviconCache) != maxFaviconCacheEntries || len(w.faviconOrder) != maxFaviconCacheEntries {
+		t.Fatalf("unbounded failed cache: %d / %d", len(w.faviconCache), len(w.faviconOrder))
+	}
+	last := fmt.Sprintf("https://host-%d.example/jobs", maxFaviconCacheEntries+9)
+	before := calls
+	w.FaviconBitmap(last)
+	drainTestUI(w, queue)
+	if calls != before {
+		t.Fatal("retried before cooldown")
+	}
+	now = now.Add(faviconRetryDelay)
+	succeed = true
+	w.FaviconBitmap(last)
+	drainTestUI(w, queue)
+	if calls != before+1 || w.FaviconBitmap(last) != bmp {
+		t.Fatal("expired failure did not recover")
+	}
+	w.FaviconBitmap("https://success.example/jobs")
+	drainTestUI(w, queue)
+	if len(w.faviconCache) != maxFaviconCacheEntries {
+		t.Fatalf("success and failure caches exceeded shared cap: %d", len(w.faviconCache))
+	}
+}
+
+// Disk favicon reads prune old entries, refresh recency, reject oversized files, and concurrent saves stay bounded without touching unrelated files.
+func TestFaviconDiskCacheBoundsAndRecency(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	data := makeTestPNG(t, 16, 16, color.RGBA{R: 10, A: 255})
+	path := func(i int) string { return filepath.Join(dir, fmt.Sprintf("%032x.png", i)) }
+	for i := 0; i < maxFaviconDiskEntries+5; i++ {
+		if err := os.WriteFile(path(i), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := now.Add(time.Duration(i) * time.Second)
+		if err := os.Chtimes(path(i), stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unrelated := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(unrelated, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	img, err := loadFaviconDiskCache(path(5), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path(0)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old entry survived prune: %v", err)
+	}
+	saveFaviconDiskCache(path(999), img, now.Add(time.Second))
+	if _, err := os.Stat(path(5)); err != nil {
+		t.Fatalf("cache hit did not refresh recency: %v", err)
+	}
+	if _, err := os.Stat(path(6)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("oldest unused entry survived: %v", err)
+	}
+	var wg sync.WaitGroup
+	for i := 1000; i < 1020; i++ {
+		wg.Go(func() { saveFaviconDiskCache(path(i), img, now.Add(time.Duration(i)*time.Second)) })
+	}
+	wg.Wait()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != maxFaviconDiskEntries+1 {
+		t.Fatalf("disk cache or temp files exceeded cap: %d", len(entries))
+	}
+	if got, err := os.ReadFile(unrelated); err != nil || string(got) != "keep" {
+		t.Fatalf("eviction touched unrelated file: %q %v", got, err)
+	}
+	if err := os.WriteFile(path(9999), make([]byte, maxFaviconFileBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadFaviconDiskCache(path(9999), now.Add(2*time.Hour)); !errors.Is(err, errInvalidFavicon) {
+		t.Fatalf("oversized disk entry accepted: %v", err)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +27,7 @@ func sendSession(t *testing.T, srv *Server, requests []map[string]any) []jsonRPC
 		}
 	}
 	var out bytes.Buffer
-	if err := srv.Serve(context.Background(), &in, &out); err != nil {
+	if err := srv.Serve(context.Background(), io.NopCloser(&in), &out); err != nil {
 		t.Fatalf("Serve failed: %v", err)
 	}
 	dec := json.NewDecoder(&out)
@@ -316,5 +318,93 @@ func TestMCPServerEndToEndAndSafetyBoundary(t *testing.T) {
 	searchTxt, searchErr := extractToolText(t, resps[2])
 	if searchErr || !strings.Contains(searchTxt, `"project_name": "Interview Prep"`) || !strings.Contains(searchTxt, task.ID) {
 		t.Fatalf("search_tasks failed: err=%v text=%s", searchErr, searchTxt)
+	}
+}
+
+type observedInput struct {
+	io.ReadCloser
+	reads chan struct{}
+}
+
+func (r observedInput) Read(p []byte) (int, error) {
+	r.reads <- struct{}{}
+	return r.ReadCloser.Read(p)
+}
+
+// Cancellation must interrupt an idle stdio read after live or offline calls, without leaving the data directory locked.
+func TestServeCancellationInterruptsIdleInput(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		name := "offline"
+		if live {
+			name = "live"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			var app *backend.App
+			var ipcSrv *ipc.Server
+			if live {
+				var err error
+				app, err = backend.Open(context.Background(), backend.Options{DataDir: root, DisableScheduler: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer app.Close()
+				ipcSrv, err = ipc.StartServer(root, ipc.NewHandler(app, nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ipcSrv.Close()
+			}
+			router, err := ipc.NewRouter(ipc.RouterOptions{DataDir: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.Close()
+			defer writer.Close()
+			out, output := io.Pipe()
+			defer out.Close()
+			defer output.Close()
+			reads := make(chan struct{}, 4)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- NewServer(router, ServerInfo{}).Serve(ctx, observedInput{in, reads}, output) }()
+			<-reads
+			_, err = io.WriteString(writer, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_workspace_summary"}}`+"\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var response jsonRPCResponse
+			if err := json.NewDecoder(out).Decode(&response); err != nil || response.Error != nil {
+				t.Fatalf("call: %+v %v", response, err)
+			}
+			<-reads
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("Serve = %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Serve remained blocked on idle stdin")
+			}
+			if live {
+				if err := ipcSrv.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err := app.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reopened, err := backend.Open(context.Background(), backend.Options{DataDir: root, DisableScheduler: true})
+			if err != nil {
+				t.Fatalf("session left .aion.lock held: %v", err)
+			}
+			reopened.Close()
+		})
 	}
 }

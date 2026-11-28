@@ -318,9 +318,8 @@ type Workbench struct {
 	bitmapOrder       []string
 	bitmapLoading     bool
 	bitmapLoader      func(string) (*ui.Bitmap, error)
-	faviconCache      map[string]*ui.Bitmap
+	faviconCache      map[string]faviconEntry
 	faviconOrder      []string
-	faviconFailed     map[string]bool
 	faviconLoading    map[string]bool
 
 	// Create/Edit Project modal state
@@ -365,6 +364,9 @@ type Workbench struct {
 	managedBackups            []backup.ManagedBackup
 	backupHistoryExpanded     bool
 	lastExportedZipPath       string
+	backupExportErr           string
+	attachmentExportErr       string
+	attachmentExportTaskID    string
 	lastRestoreResult         *backup.RestoreResult
 	lastRestoreError          string
 	confirmRestoreOpen        bool
@@ -379,12 +381,14 @@ type Workbench struct {
 	cmdPaletteIndex           int
 	cmdPaletteNeedFocus       bool
 	settingWrites             map[string]func() func()
+	settingErrors             map[string]string
 }
 
 // New creates and initializes a Workbench backed by app.
 func New(app *backend.App, host Host) *Workbench {
 	w := &Workbench{
 		app:                       app,
+		settingErrors:             make(map[string]string),
 		host:                      host,
 		detailExpanded:            false,
 		activeModule:              "projects",
@@ -400,8 +404,7 @@ func New(app *backend.App, host Host) *Workbench {
 		attachmentMissing:         make(map[string]bool),
 		bitmapCache:               make(map[string]*ui.Bitmap),
 		bitmapFailed:              make(map[string]bool),
-		faviconCache:              make(map[string]*ui.Bitmap),
-		faviconFailed:             make(map[string]bool),
+		faviconCache:              make(map[string]faviconEntry),
 		faviconLoading:            make(map[string]bool),
 		saveState:                 "saved",
 		jobSaveState:              "saved",
@@ -2377,17 +2380,19 @@ func (w *Workbench) PickAndExportAttachment(att model.Attachment) {
 	if ext != "" {
 		exts = []string{ext}
 	}
+	w.attachmentExportErr = ""
+	w.attachmentExportTaskID = att.TaskID
 	w.runAsyncTask("正在导出附件...", func(ctx context.Context) func() {
 		dest, err := pick("导出附件", att.Name, exts...)
 		if err != nil {
-			return nil
+			return func() { w.attachmentExportErr = operationError(err) }
 		}
 		dest = strings.TrimSpace(dest)
 		if dest == "" {
 			return nil
 		}
-		_ = w.app.Attachments.ExportOverwrite(ctx, att.ID, dest)
-		return nil
+		err = w.app.Attachments.ExportOverwrite(ctx, att.ID, dest)
+		return func() { w.attachmentExportErr = operationError(err) }
 	})
 }
 
@@ -2823,6 +2828,7 @@ func (w *Workbench) ApplyThemeSetting(th string) {
 	w.saveSetting(themePreference, func() func() {
 		err := settings.SetTheme(context.Background(), th)
 		return func() {
+			w.setSettingError(themePreference, err)
 			if err == nil {
 				w.themeSetting = th
 				if w.host.SetTheme != nil {
@@ -2858,10 +2864,11 @@ func (w *Workbench) SaveBackupPolicy() {
 	w.saveSetting(backupPreference, func() func() {
 		ctx := context.Background()
 		if err := backups.SetPolicy(ctx, pol); err != nil {
-			return nil
+			return func() { w.setSettingError(backupPreference, err) }
 		}
 		saved, err := backups.GetPolicy(ctx)
 		return func() {
+			w.setSettingError(backupPreference, err)
 			if err == nil && !w.settingWritePending(backupPreference) && w.backupPolicyDraft() == draft {
 				w.applyBackupPolicy(saved)
 			}
@@ -2886,6 +2893,7 @@ func (w *Workbench) SaveUpdateCheckPolicy() {
 		if err := settings.SetUpdateCheckPolicy(ctx, pol); err != nil {
 			saved, loadErr := settings.UpdateCheckPolicy(ctx)
 			return func() {
+				w.setSettingError(updateCheckPreference, err)
 				if loadErr == nil && !w.settingWritePending(updateCheckPreference) {
 					w.applyUpdateCheckPolicy(saved)
 				}
@@ -2893,6 +2901,7 @@ func (w *Workbench) SaveUpdateCheckPolicy() {
 		}
 		saved, loadErr := settings.UpdateCheckPolicy(ctx)
 		return func() {
+			w.setSettingError(updateCheckPreference, loadErr)
 			if loadErr == nil && !w.settingWritePending(updateCheckPreference) && w.updateCheckPolicyDraft() == draft {
 				w.applyUpdateCheckPolicy(saved)
 			}
@@ -2933,6 +2942,9 @@ func (w *Workbench) RunDueBackupNow() {
 				w.managedBackups = managed
 			}
 			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					w.RecordAsyncError(err)
+				}
 				return
 			}
 			if path != "" || (stErr == nil && st.LastError == "") {
@@ -2945,6 +2957,7 @@ func (w *Workbench) RunDueBackupNow() {
 }
 
 func (w *Workbench) applyExportBackupResult(destPath string, err error) {
+	w.backupExportErr = operationError(err)
 	if err != nil {
 		return
 	}
@@ -2966,11 +2979,13 @@ func (w *Workbench) PickAndExportManualBackup() {
 	if err := w.flushPendingOrRevealDraft(); err != nil {
 		return
 	}
+	w.backupExportErr = ""
+	w.lastExportedZipPath = ""
 	defaultName := "aion-backup-" + w.now().Local().Format("20060102-150405") + ".zip"
 	w.runAsyncTask("正在导出完整备份 (.zip)...", func(ctx context.Context) func() {
 		dest, err := pick("导出 Aion 完整备份", defaultName, "zip")
 		if err != nil {
-			return nil
+			return func() { w.applyExportBackupResult("", err) }
 		}
 		dest = strings.TrimSpace(dest)
 		if dest == "" {
@@ -2999,6 +3014,9 @@ func (w *Workbench) RequestRestoreBackup(zipPath string) {
 func (w *Workbench) applyRestoredState(res backup.RestoreResult) {
 	w.lastRestoreResult = &res
 	w.lastRestoreError = ""
+	clear(w.settingErrors)
+	w.backupExportErr = ""
+	w.attachmentExportErr = ""
 	w.mu.Lock()
 	w.lastAsyncErr = ""
 	w.mu.Unlock()
@@ -3186,6 +3204,7 @@ func (w *Workbench) View(c *ui.Context) {
 	ui.Column(c).Fill().Background(tk.BgLayout).TextColor(tk.Text).FontSize(tk.FontSize).Children(func() {
 		// Top Floating Apple Minimalist Navigation Bar (replaces legacy left sidebar)
 		w.renderTopbar(c, tk)
+		w.renderSettingErrors(c)
 
 		// Full-Canvas Main Workspace Content
 		ui.Column(c).Grow(1).Basis(0).MinWidth(0).MinHeight(0).AlignSelf(ui.Stretch).Background(tk.BgLayout).Children(func() {

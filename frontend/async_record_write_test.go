@@ -396,7 +396,7 @@ func TestSettingsWritesCoalesceAndKeepUnsubmittedInput(t *testing.T) {
 	if policy, err := app.Backups.GetPolicy(ctx); err != nil || policy.Directory != second {
 		t.Fatalf("latest submitted backup policy = %+v, %v", policy, err)
 	}
-	if strings.TrimSpace(w.backupDirInput) != draft || !w.PrepareClose() {
+	if strings.TrimSpace(w.backupDirInput) != draft || !w.PrepareClose() || w.settingErrors[backupPreference] != "" {
 		t.Fatalf("settings completion replaced the unsubmitted input: %q", w.backupDirInput)
 	}
 }

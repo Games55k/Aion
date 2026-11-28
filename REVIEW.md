@@ -43,7 +43,8 @@ Flag issues in these categories as **Important**:
    - Stale background loads or external IPC/MCP sync refreshes overwriting active unsaved task or job drafts, or rolling back newer acknowledged writes (including stage and timeline changes).
    - Partial updates reading omitted fields outside the write transaction, allowing concurrent clients to overwrite each other’s independent edits.
    - Async save / submit races (duplicate clicks, out-of-order responses, missing close/restore guards, lost edits after a rejected save).
-   - Unbounded in-memory or disk caches (thumbnails, favicons) or leaked goroutines / locks (`.aion.lock`).
+   - Unbounded in-memory or disk caches (including failed favicon entries), permanent suppression after transient fetch failures, or leaked goroutines / locks (`.aion.lock`).
+   - Shutdown waiting on idle IPC connections or MCP input after context cancellation; cancellation must interrupt the underlying blocking I/O.
 
 3. **Local Security & Non-Destructive Boundaries**
    - Path traversal, symlink escape, hard-link truncation, or FIFO/non-regular-file hazards in attachments, backups, snapshot output, or IPC socket paths.

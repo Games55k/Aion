@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -33,6 +34,8 @@ import (
 
 const (
 	maxFaviconCacheEntries = 64
+	maxFaviconDiskEntries  = 256
+	faviconRetryDelay      = 5 * time.Minute
 	maxFaviconInFlight     = 4
 	maxFaviconFileBytes    = 512 << 10
 	maxFaviconHTMLBytes    = 128 << 10
@@ -42,15 +45,22 @@ const (
 )
 
 var (
-	errInvalidFavicon = errors.New("invalid or unsupported favicon")
-	pngMagicHeader    = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
-	linkTagRe         = regexp.MustCompile(`(?is)<link\b[^>]*>`)
-	metaTagRe         = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
-	htmlAttrRe        = regexp.MustCompile(`(?is)([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
+	faviconDiskMu      sync.Mutex
+	faviconCacheNameRe = regexp.MustCompile(`^[0-9a-f]{32}\.png$`)
+	errInvalidFavicon  = errors.New("invalid or unsupported favicon")
+	pngMagicHeader     = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	linkTagRe          = regexp.MustCompile(`(?is)<link\b[^>]*>`)
+	metaTagRe          = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
+	htmlAttrRe         = regexp.MustCompile(`(?is)([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+))`)
 	// Matches SPA/SSR embedded favicon JSON fields such as Feishu Hire's "browser_label_img_url",
 	// or common "favicon_url" / "faviconUrl" / "siteIcon" / "web_icon" keys.
 	embeddedIconJSONRe = regexp.MustCompile(`(?i)"(?:browser_label_img_url|favicon_url|faviconUrl|favicon|site_icon|siteIcon|web_icon)"\s*:\s*"([^"]+)"`)
 )
+
+type faviconEntry struct {
+	bitmap     *ui.Bitmap
+	retryAfter time.Time
+}
 
 // companyInitial returns the uppercased first visible character of a company name
 // for use as a minimalist monogram icon when no website favicon is available.
@@ -101,11 +111,13 @@ func (w *Workbench) FaviconBitmap(rawURL string) *ui.Bitmap {
 	if !ok {
 		return nil
 	}
-	if bmp := w.faviconCache[hostKey]; bmp != nil {
-		w.touchFavicon(hostKey)
-		return bmp
+	if entry, exists := w.faviconCache[hostKey]; exists {
+		if entry.bitmap != nil || w.now().Before(entry.retryAfter) {
+			w.touchFavicon(hostKey)
+			return entry.bitmap
+		}
 	}
-	if w.faviconFailed[hostKey] || w.faviconLoading[hostKey] {
+	if w.faviconLoading[hostKey] {
 		return nil
 	}
 	loader := w.host.LoadFavicon
@@ -122,9 +134,8 @@ func (w *Workbench) FaviconBitmap(rawURL string) *ui.Bitmap {
 		if w.IsRestoring() || epoch != w.currentDataEpoch() {
 			return
 		}
-		if err != nil || bmp == nil {
-			w.faviconFailed[hostKey] = true
-			return
+		if err != nil {
+			bmp = nil
 		}
 		w.cacheFavicon(hostKey, bmp)
 	}
@@ -143,7 +154,7 @@ func (w *Workbench) FaviconBitmap(rawURL string) *ui.Bitmap {
 	}
 	bmp, err := loader(context.Background(), rawURL)
 	apply(bmp, err)
-	return w.faviconCache[hostKey]
+	return w.faviconCache[hostKey].bitmap
 }
 
 func (w *Workbench) touchFavicon(hostKey string) {
@@ -152,24 +163,16 @@ func (w *Workbench) touchFavicon(hostKey string) {
 }
 
 func (w *Workbench) cacheFavicon(hostKey string, bmp *ui.Bitmap) {
+	entry := faviconEntry{bitmap: bmp}
 	if bmp == nil {
-		return
+		entry.retryAfter = w.now().Add(faviconRetryDelay)
 	}
-	if _, exists := w.faviconCache[hostKey]; exists {
-		delete(w.faviconCache, hostKey)
-		w.faviconOrder = slices.DeleteFunc(w.faviconOrder, func(existing string) bool { return existing == hostKey })
-	}
-	for len(w.faviconCache) >= maxFaviconCacheEntries {
-		if len(w.faviconOrder) == 0 {
-			clear(w.faviconCache)
-			break
-		}
-		oldest := w.faviconOrder[0]
+	w.faviconCache[hostKey] = entry
+	w.touchFavicon(hostKey)
+	if len(w.faviconCache) > maxFaviconCacheEntries {
+		delete(w.faviconCache, w.faviconOrder[0])
 		w.faviconOrder = w.faviconOrder[1:]
-		delete(w.faviconCache, oldest)
 	}
-	w.faviconCache[hostKey] = bmp
-	w.faviconOrder = append(w.faviconOrder, hostKey)
 }
 
 // renderJobAvatar renders a website favicon when the application has a URL and its icon
@@ -208,10 +211,8 @@ func DefaultFaviconLoader(ctx context.Context, rawURL string) (*ui.Bitmap, error
 	}
 	cacheFile := faviconDiskCachePath(hostKey)
 	if cacheFile != "" {
-		if raw, err := os.ReadFile(cacheFile); err == nil {
-			if img, err := decodeFaviconBytes(raw); err == nil {
-				return ui.NewBitmap(img), nil
-			}
+		if img, err := loadFaviconDiskCache(cacheFile, time.Now()); err == nil {
+			return ui.NewBitmap(img), nil
 		}
 	}
 
@@ -221,7 +222,7 @@ func DefaultFaviconLoader(ctx context.Context, rawURL string) (*ui.Bitmap, error
 		return nil, err
 	}
 	if cacheFile != "" {
-		saveFaviconDiskCache(cacheFile, img)
+		saveFaviconDiskCache(cacheFile, img, time.Now())
 	}
 	return ui.NewBitmap(img), nil
 }
@@ -235,19 +236,93 @@ func faviconDiskCachePath(hostKey string) string {
 	return filepath.Join(dir, "Aion", "favicons", hex.EncodeToString(sum[:16])+".png")
 }
 
-func saveFaviconDiskCache(path string, img image.Image) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return
+// Disk work runs on favicon workers, never under Store or on the rendering thread.
+func loadFaviconDiskCache(path string, now time.Time) (image.Image, error) {
+	faviconDiskMu.Lock()
+	defer faviconDiskMu.Unlock()
+	if err := pruneFaviconDiskCache(filepath.Dir(path), maxFaviconDiskEntries); err != nil {
+		return nil, err
 	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxFaviconFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	img, err := decodeFaviconBytes(raw)
+	if err == nil {
+		_ = os.Chtimes(path, now, now)
+	}
+	return img, err
+}
+
+func saveFaviconDiskCache(path string, img image.Image, now time.Time) {
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+	faviconDiskMu.Lock()
+	defer faviconDiskMu.Unlock()
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
 	}
-	_ = os.Rename(tmp, path)
+	// Reserve the new slot before publication, so concurrent workers share the same bound.
+	if err := pruneFaviconDiskCache(dir, maxFaviconDiskEntries-1); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".favicon-*.tmp")
+	if err != nil {
+		return
+	}
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(buf.Bytes())
+	closeErr := tmp.Close()
+	if writeErr != nil || closeErr != nil {
+		return
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return
+	}
+	_ = os.Chtimes(path, now, now)
+}
+
+// Only generated PNG files participate in eviction; unrelated files are left alone.
+func pruneFaviconDiskCache(dir string, keep int) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	type cachedFile struct {
+		name     string
+		modified time.Time
+	}
+	var files []cachedFile
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !faviconCacheNameRe.MatchString(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		files = append(files, cachedFile{entry.Name(), info.ModTime()})
+	}
+	slices.SortFunc(files, func(a, b cachedFile) int {
+		if c := a.modified.Compare(b.modified); c != 0 {
+			return c
+		}
+		return strings.Compare(a.name, b.name)
+	})
+	for _, file := range files[:max(0, len(files)-keep)] {
+		if err := os.Remove(filepath.Join(dir, file.name)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func fetchFaviconImage(ctx context.Context, client *http.Client, rawURL string, allowExternalFallback bool) (image.Image, error) {

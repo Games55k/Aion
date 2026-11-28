@@ -185,7 +185,10 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 									curDir := w.backupDirInput
 									w.runDialog(func() func() {
 										dir, err := pick("选择自动备份存储目录", curDir)
-										if err != nil || dir == "" {
+										if err != nil {
+											return func() { w.setSettingError(backupPreference, err) }
+										}
+										if dir == "" {
 											return nil
 										}
 										return func() {
@@ -314,7 +317,9 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 						})
 					})
 
-					if w.lastExportedZipPath != "" {
+					if w.backupExportErr != "" {
+						uiAlert(c.Key("settings-export-error"), "备份导出失败", alertProps{Type: alertError, Description: w.backupExportErr})
+					} else if w.lastExportedZipPath != "" {
 						uiAlert(c.Key("settings-export-alert"), "已导出备份", alertProps{
 							Type:        alertSuccess,
 							Description: w.lastExportedZipPath,

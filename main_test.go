@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"image/png"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -177,7 +178,7 @@ func TestRunMCPSubcommandStdioRoundTrip(t *testing.T) {
 			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_workspace_summary","arguments":{}}}` + "\n",
 	)
 	var out bytes.Buffer
-	if err := runMCP([]string{"-data-dir", root}, in, &out); err != nil {
+	if err := runMCP([]string{"-data-dir", root}, io.NopCloser(in), &out); err != nil {
 		t.Fatalf("runMCP: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")

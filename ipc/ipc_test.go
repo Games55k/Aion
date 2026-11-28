@@ -324,3 +324,59 @@ func TestStartServerCleansStaleSocketAndRejectsSymlink(t *testing.T) {
 		t.Fatal("expected StartServer to reject symlink socket path")
 	}
 }
+
+// Closing the live server must disconnect idle and partial-frame clients before returning, so the GUI can release its data lock.
+func TestServerCloseDisconnectsIdleClients(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	app, err := backend.Open(ctx, backend.Options{DataDir: root, DisableScheduler: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	srv, err := StartServer(root, NewHandler(app, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	for _, partial := range []bool{false, true} {
+		conn, err := net.Dial("unix", srv.SocketPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := json.NewEncoder(conn).Encode(rpcRequest{Method: MethodWorkspaceSummary}); err != nil {
+			t.Fatal(err)
+		}
+		var response rpcResponse
+		if err := json.NewDecoder(conn).Decode(&response); err != nil || response.Error != nil {
+			t.Fatalf("handshake: %+v %v", response, err)
+		}
+		if partial {
+			if _, err := conn.Write([]byte(`{"method":`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Close() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close blocked on connected clients")
+	}
+	if _, err := os.Lstat(srv.SocketPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("socket left behind: %v", err)
+	}
+	if err := app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := backend.Open(ctx, backend.Options{DataDir: root, DisableScheduler: true})
+	if err != nil {
+		t.Fatalf("shutdown left .aion.lock held: %v", err)
+	}
+	reopened.Close()
+}

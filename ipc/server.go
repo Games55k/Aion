@@ -98,6 +98,8 @@ func (s *Server) acceptLoop() {
 
 func (s *Server) serveConn(conn net.Conn) {
 	defer conn.Close()
+	stop := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
+	defer stop()
 	reader := bufio.NewReaderSize(conn, 64*1024)
 	encoder := json.NewEncoder(conn)
 	encoder.SetEscapeHTML(false)
@@ -142,7 +144,7 @@ func (s *Server) serveConn(conn net.Conn) {
 }
 
 // Close stops accepting new connections, cancels in-flight handlers, waits for
-// active connections to drain, and removes the socket file. Repeated calls are safe.
+// active connections to close, and removes the socket file. Repeated calls are safe.
 func (s *Server) Close() error {
 	if s == nil {
 		return nil

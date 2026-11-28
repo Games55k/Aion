@@ -41,7 +41,7 @@ type ServerInfo struct {
 	Version string `json:"version"`
 }
 
-// Server serves MCP JSON-RPC 2.0 requests over an io.Reader / io.Writer pair.
+// Server serves MCP JSON-RPC 2.0 requests over an io.ReadCloser / io.Writer pair.
 type Server struct {
 	caller   Caller
 	info     ServerInfo
@@ -97,8 +97,12 @@ const (
 )
 
 // Serve reads newline-delimited JSON-RPC 2.0 messages from in and writes responses to out
-// until EOF or ctx cancellation.
-func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
+// until EOF or ctx cancellation. Cancellation closes in to interrupt a blocked Read;
+// callers must supply an input whose Close unblocks Read (such as stdin or a pipe).
+// On normal EOF the caller retains ownership of in.
+func (s *Server) Serve(ctx context.Context, in io.ReadCloser, out io.Writer) error {
+	stop := context.AfterFunc(ctx, func() { _ = in.Close() })
+	defer stop()
 	reader := bufio.NewReaderSize(in, 64*1024)
 	encoder := json.NewEncoder(out)
 	encoder.SetEscapeHTML(false)
@@ -108,6 +112,9 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			return err
 		}
 		line, err := readLine(reader, maxFrameBytes)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return nil

@@ -35,6 +35,8 @@ Aion 使用 [MyGo](https://github.com/egoist/mygo) 直接构建 macOS / Windows 
 
 后端测试可通过 `backend.Options.Now` 注入项目、任务、求职和备份使用的时钟，默认使用 `time.Now`。项目和任务以 UTC 存储时间戳，同一次任务移动或排序使用同一时间更新所有位置发生变化的任务。
 
+图标失败重试使用 `frontend.Host.Now` 测试冷却期，磁盘缓存测试使用临时目录和显式文件时间。IPC/MCP 退出测试通过连接握手、输入管道与通道确认阻塞位置，再发出取消；MCP `Server.Serve` 的输入为 `io.ReadCloser`，其 `Close` 须能中断 `Read`（如标准输入管道），取消时由服务关闭，正常 EOF 时仍由调用方管理。
+
 ## 无头渲染与视觉快照
 
 ```bash
