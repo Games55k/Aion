@@ -72,15 +72,20 @@ func Open(root string) (*Store, error) {
 	return s, nil
 }
 
-func openDB(path, mode string) (*sql.DB, error) {
-	if st, e := os.Lstat(path); e == nil && !st.Mode().IsRegular() {
-		return nil, errors.New("unsafe database path")
-	}
+// SQLiteFileURL encodes a filesystem path for SQLite, including Windows drive letters.
+func SQLiteFileURL(path string) url.URL {
 	uriPath := filepath.ToSlash(path)
 	if len(uriPath) >= 2 && uriPath[1] == ':' {
 		uriPath = "/" + uriPath
 	}
-	u := url.URL{Scheme: "file", Path: uriPath}
+	return url.URL{Scheme: "file", Path: uriPath}
+}
+
+func openDB(path, mode string) (*sql.DB, error) {
+	if st, e := os.Lstat(path); e == nil && !st.Mode().IsRegular() {
+		return nil, errors.New("unsafe database path")
+	}
+	u := SQLiteFileURL(path)
 	q := url.Values{}
 	q.Set("mode", mode)
 	q.Add("_pragma", "foreign_keys(1)")

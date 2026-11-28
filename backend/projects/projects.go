@@ -67,10 +67,11 @@ func (s *Service) ListProjects(ctx context.Context, filter ProjectFilter) ([]mod
 }
 
 func (s *Service) UpdateProject(ctx context.Context, id string, in ProjectInput) (model.Project, error) {
-	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" {
-		return model.Project{}, invalid("project name is required")
-	}
+	return s.PatchProject(ctx, id, ProjectPatch{Name: &in.Name, Icon: &in.Icon, Description: &in.Description})
+}
+
+// PatchProject reads and merges editable fields under the same Store write lock.
+func (s *Service) PatchProject(ctx context.Context, id string, patch ProjectPatch) (model.Project, error) {
 	var p model.Project
 	err := s.store.Write(ctx, func(tx *sql.Tx) error {
 		var err error
@@ -81,7 +82,18 @@ func (s *Service) UpdateProject(ctx context.Context, id string, in ProjectInput)
 		if p.DeletedAt != nil {
 			return model.ErrNotFound
 		}
-		p.Name, p.Icon, p.Description = in.Name, in.Icon, in.Description
+		if patch.Name != nil {
+			p.Name = strings.TrimSpace(*patch.Name)
+		}
+		if patch.Icon != nil {
+			p.Icon = *patch.Icon
+		}
+		if patch.Description != nil {
+			p.Description = *patch.Description
+		}
+		if p.Name == "" {
+			return invalid("project name is required")
+		}
 		p.UpdatedAt = s.nowUTC()
 		_, err = tx.ExecContext(ctx, `UPDATE projects SET name=?,icon=?,description=?,updated_at=? WHERE id=?`,
 			p.Name, p.Icon, p.Description, p.UpdatedAt.Format(time.RFC3339Nano), id)

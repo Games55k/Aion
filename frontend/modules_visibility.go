@@ -145,14 +145,3 @@ func (w *Workbench) SetModuleVisible(modID string, visible bool) {
 		return nil
 	})
 }
-
-func moduleDescription(modID string) string {
-	switch modID {
-	case "projects":
-		return "多项目三列看板、Markdown 任务详情、子任务与本地受管附件"
-	case "job_applications":
-		return "求职投递跟踪、阶段流转时间线、历史补录与结果统计"
-	default:
-		return "内置工作区模块"
-	}
-}

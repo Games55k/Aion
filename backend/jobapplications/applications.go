@@ -64,6 +64,18 @@ type UpdateDetailsInput struct {
 	ClosureReason  *string
 }
 
+// DetailsPatch changes only non-nil metadata fields within a single write transaction.
+type DetailsPatch struct {
+	ID             string
+	CompanyName    *string
+	PositionName   *string
+	AppliedDate    *string
+	ApplicationURL *string
+	Channel        *string
+	Notes          *string
+	ClosureReason  *string
+}
+
 // ChangeStageInput transitions an application's stage atomically and records an event.
 type ChangeStageInput struct {
 	ID      string
@@ -352,32 +364,63 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (model.JobApplicat
 
 // UpdateDetails updates non-workflow metadata fields without modifying stage, lifecycle, outcome, or timeline history.
 func (s *Service) UpdateDetails(ctx context.Context, in UpdateDetailsInput) (model.JobApplication, error) {
-	company := strings.TrimSpace(in.CompanyName)
-	position := strings.TrimSpace(in.PositionName)
-	if company == "" {
-		return model.JobApplication{}, fmt.Errorf("%w: 公司名称不能为空", model.ErrInvalid)
-	}
-	if position == "" {
-		return model.JobApplication{}, fmt.Errorf("%w: 岗位名称不能为空", model.ErrInvalid)
-	}
-	appliedDate := strings.TrimSpace(in.AppliedDate)
-	if _, err := model.ParseCalendarDate(appliedDate); err != nil {
-		return model.JobApplication{}, fmt.Errorf("%w: 投递日期不能为空且须为 YYYY-MM-DD 格式", model.ErrInvalid)
-	}
-	appURL, err := model.ValidateJobURL(in.ApplicationURL)
-	if err != nil {
-		return model.JobApplication{}, err
-	}
-	channel := strings.TrimSpace(in.Channel)
-	notes := strings.TrimRight(in.Notes, "\r\n")
-	nowTS := s.timestamp()
+	return s.PatchDetails(ctx, DetailsPatch{
+		ID: in.ID, CompanyName: &in.CompanyName, PositionName: &in.PositionName,
+		AppliedDate: &in.AppliedDate, ApplicationURL: &in.ApplicationURL,
+		Channel: &in.Channel, Notes: &in.Notes, ClosureReason: in.ClosureReason,
+	})
+}
 
+// PatchDetails preserves omitted fields from the record read in this write transaction.
+func (s *Service) PatchDetails(ctx context.Context, patch DetailsPatch) (model.JobApplication, error) {
 	var updated model.JobApplication
-	err = s.s.Write(ctx, func(tx *sql.Tx) error {
-		cur, err := getApplicationTx(ctx, tx, in.ID)
+	err := s.s.Write(ctx, func(tx *sql.Tx) error {
+		cur, err := getApplicationTx(ctx, tx, patch.ID)
 		if err != nil {
 			return err
 		}
+		in := UpdateDetailsInput{ID: patch.ID, CompanyName: cur.CompanyName,
+			PositionName: cur.PositionName, AppliedDate: cur.AppliedDate,
+			ApplicationURL: cur.ApplicationURL, Channel: cur.Channel, Notes: cur.Notes,
+			ClosureReason: patch.ClosureReason}
+		if patch.CompanyName != nil {
+			in.CompanyName = *patch.CompanyName
+		}
+		if patch.PositionName != nil {
+			in.PositionName = *patch.PositionName
+		}
+		if patch.AppliedDate != nil {
+			in.AppliedDate = *patch.AppliedDate
+		}
+		if patch.ApplicationURL != nil {
+			in.ApplicationURL = *patch.ApplicationURL
+		}
+		if patch.Channel != nil {
+			in.Channel = *patch.Channel
+		}
+		if patch.Notes != nil {
+			in.Notes = *patch.Notes
+		}
+		company := strings.TrimSpace(in.CompanyName)
+		position := strings.TrimSpace(in.PositionName)
+		if company == "" {
+			return fmt.Errorf("%w: 公司名称不能为空", model.ErrInvalid)
+		}
+		if position == "" {
+			return fmt.Errorf("%w: 岗位名称不能为空", model.ErrInvalid)
+		}
+		appliedDate := strings.TrimSpace(in.AppliedDate)
+		if _, err := model.ParseCalendarDate(appliedDate); err != nil {
+			return fmt.Errorf("%w: 投递日期不能为空且须为 YYYY-MM-DD 格式", model.ErrInvalid)
+		}
+		appURL, err := model.ValidateJobURL(in.ApplicationURL)
+		if err != nil {
+			return err
+		}
+		channel := strings.TrimSpace(in.Channel)
+		notes := strings.TrimRight(in.Notes, "\r\n")
+
+		nowTS := s.timestamp()
 		closureReason := cur.ClosureReason
 		if in.ClosureReason != nil {
 			trimmedReason := strings.TrimSpace(*in.ClosureReason)

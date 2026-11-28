@@ -1071,3 +1071,26 @@ func TestRunDueCancellationReleasesSnapshot(t *testing.T) {
 		}
 	}
 }
+
+// Restore must open both staged databases under native paths with spaces and URI punctuation, including Windows drive paths.
+func TestRestoreWithEscapedDatabasePath(t *testing.T) {
+	source, _ := exportFixture(t)
+	s, err := store.Open(filepath.Join(t.TempDir(), "Aion 数据 #100%"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	service := New(s)
+	localDir := filepath.Join(t.TempDir(), "本机备份 #100%")
+	if err := service.SetPolicy(testCtx, Policy{Enabled: true, Interval: 6 * time.Hour, Keep: 3, Directory: localDir}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Restore(testCtx, source); err != nil {
+		t.Fatal(err)
+	}
+	assertSeed(t, s, "source", "source attachment")
+	policy, err := service.GetPolicy(testCtx)
+	if err != nil || policy.Directory != localDir {
+		t.Fatalf("local backup directory lost: %+v, %v", policy, err)
+	}
+}

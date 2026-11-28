@@ -887,9 +887,7 @@ func TestVisualSnapshotRender(t *testing.T) {
 			encodePNG(jobsOutPath, 1440, 900)
 		}
 		if jobsNarrowOutPath != "" {
-			wb.sideExpanded = false
 			encodePNG(jobsNarrowOutPath, 780, 740)
-			wb.sideExpanded = true
 		}
 		if jobDetailOutPath != "" {
 			wb.SelectJobApplication(a1.ID)
@@ -2031,8 +2029,8 @@ func TestUpdateStateChangeDoesNotWaitForStoreLock(t *testing.T) {
 	}
 }
 
-// Sidebar displays an icon-only update button in both expanded and collapsed modes when an update is available, opening the in-app update modal across skip, download, cancel, and relaunch flows.
-func TestSidebarUpdateIconAndInAppUpdateModalFlow(t *testing.T) {
+// The top bar exposes available updates and drives skip, download, cancel, and relaunch through the in-app update modal.
+func TestTopBarUpdateIconAndInAppUpdateModalFlow(t *testing.T) {
 	checkCalls := 0
 	installCalls := 0
 	cancelCalls := 0
@@ -2055,10 +2053,10 @@ func TestSidebarUpdateIconAndInAppUpdateModalFlow(t *testing.T) {
 
 	// Hidden when no update is available.
 	if err := tt.Click("发现新版本 v0.2.0，点击查看更新"); err == nil {
-		t.Fatalf("expected sidebar update icon hidden when no update is available")
+		t.Fatalf("expected top-bar update icon hidden when no update is available")
 	}
 
-	// Silent check discovers v0.2.0: sidebar icon appears without opening the modal automatically.
+	// Silent check discovers v0.2.0: top-bar icon appears without opening the modal automatically.
 	avail := UpdateCapability{
 		Version:          "0.1.6",
 		AvailableVersion: "0.2.0",
@@ -2073,9 +2071,9 @@ func TestSidebarUpdateIconAndInAppUpdateModalFlow(t *testing.T) {
 		t.Fatalf("silent update discovery must not auto-open the update modal")
 	}
 
-	// Clicking the sidebar icon opens the modal directly without issuing another CheckForUpdates call.
+	// Clicking the top-bar icon opens the modal directly without issuing another CheckForUpdates call.
 	if err := tt.Click("发现新版本 v0.2.0，点击查看更新"); err != nil {
-		t.Fatalf("click sidebar update icon in expanded mode: %v", err)
+		t.Fatalf("click top-bar update icon : %v", err)
 	}
 	if !wb.UpdateModalOpen() || checkCalls != 0 {
 		t.Fatalf("expected modal open with 0 extra check calls, open=%v checks=%d", wb.UpdateModalOpen(), checkCalls)
@@ -2128,14 +2126,13 @@ func TestSidebarUpdateIconAndInAppUpdateModalFlow(t *testing.T) {
 		t.Fatalf("expected RelaunchToUpdate called once, got %d", relaunchCalls)
 	}
 
-	// Collapsed sidebar still exposes the icon-only button and skipping closes the modal.
+	// The top-bar update button opens the modal, and skipping closes it.
 	wb.CloseUpdateModal()
-	wb.sideExpanded = false
 	wb.SetUpdateCapability(avail)
 	tt.Frame()
 	tt.Advance(500 * time.Millisecond)
 	if err := tt.Click("发现新版本 v0.2.0，点击查看更新"); err != nil {
-		t.Fatalf("click sidebar update icon in collapsed mode: %v", err)
+		t.Fatalf("click top-bar update icon: %v", err)
 	}
 	if err := tt.Click("跳过此版本"); err != nil {
 		t.Fatalf("click 跳过此版本: %v", err)
@@ -2144,7 +2141,7 @@ func TestSidebarUpdateIconAndInAppUpdateModalFlow(t *testing.T) {
 		t.Fatalf("expected version 0.2.0 skipped and modal closed, skipped=%v open=%v", skipped, wb.UpdateModalOpen())
 	}
 
-	// Dev and non-writable builds never show the sidebar update icon even if AvailableVersion is set.
+	// Dev and non-writable builds never show the top-bar update icon even if AvailableVersion is set.
 	wb.SetUpdateCapability(UpdateCapability{
 		Version:          "0.1.6",
 		AvailableVersion: "0.2.0",
@@ -2155,11 +2152,10 @@ func TestSidebarUpdateIconAndInAppUpdateModalFlow(t *testing.T) {
 	tt.Frame()
 	tt.Advance(500 * time.Millisecond)
 	if err := tt.Click("发现新版本 v0.2.0，点击查看更新"); err == nil {
-		t.Fatalf("expected sidebar update icon hidden in dev build")
+		t.Fatalf("expected top-bar update icon hidden in dev build")
 	}
 
 	// Install error with an available version surfaces error tooltip and offers direct retry-install, recheck, and skip actions.
-	wb.sideExpanded = true
 	wb.SetUpdateCapability(UpdateCapability{
 		Version:          "0.1.6",
 		AvailableVersion: "0.2.0",
@@ -2171,7 +2167,7 @@ func TestSidebarUpdateIconAndInAppUpdateModalFlow(t *testing.T) {
 	tt.Frame()
 	tt.Advance(500 * time.Millisecond)
 	if err := tt.Click("更新 v0.2.0 失败，点击重试"); err != nil {
-		t.Fatalf("click sidebar update error icon: %v", err)
+		t.Fatalf("click top-bar update error icon: %v", err)
 	}
 	if !tt.HasText("network timeout") {
 		t.Fatalf("expected error details in update modal, got texts %v", tt.Texts())

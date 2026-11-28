@@ -48,6 +48,13 @@ type ProjectInput struct {
 	Description string `json:"description"`
 }
 
+// ProjectPatch changes only non-nil fields, merging within the write transaction.
+type ProjectPatch struct {
+	Name        *string
+	Icon        *string
+	Description *string
+}
+
 // ProjectFilter includes both archived and unarchived projects if Archived is nil.
 // Deleted projects are available only through ListTrash.
 type ProjectFilter struct {
@@ -66,6 +73,17 @@ type TaskInput struct {
 	Tags        []string        `json:"tags"`
 	Subtasks    []model.Subtask `json:"subtasks"`
 	DueDate     string          `json:"due_date"`
+}
+
+// TaskPatch changes only non-nil fields; an empty slice or string explicitly clears a field.
+type TaskPatch struct {
+	Title       *string
+	Description *string
+	Status      *model.Status
+	Priority    *model.Priority
+	Tags        *[]string
+	Subtasks    *[]model.Subtask
+	DueDate     *string
 }
 
 // TaskFilter conditions are combined with AND. Query is a case-insensitive

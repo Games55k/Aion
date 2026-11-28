@@ -28,7 +28,7 @@ Aion 使用 [MyGo](https://github.com/egoist/mygo) 直接构建 macOS / Windows 
 
 1. **本地 Git Hooks（`.githooks/`）**：执行一次 `git config core.hooksPath .githooks` 启用；`.githooks/pre-commit` 在暂存 `.go` 文件时自动检查 `gofmt`、`go vet ./...` 与 `go tool mygo vet .`（纯文档改动直接跳过），`.githooks/pre-push` 在推送含代码变更的提交前运行 `go test ./...`。
 2. **变更前 AI 审查契约（`REVIEW.md`）**：明确了 Aion 的高/中/低风险路径分级、真实故障红线、反噪音原则与最多 3 轮的收敛上限；改动中高风险目录时，在提交前使用独立上下文对照 `REVIEW.md` 审查 `git diff`（高风险目录补充安全审查）。
-3. **持续集成（`.github/workflows/ci.yml`）**：每次推送到 `main` 或发起 PR 时，自动在 `macos-latest` 运行 `gofmt` 校验、`go vet`、`mygo vet`、全量 `go test ./...` 与核心并发包（`.`、`./backend/...`、`./cli/...`、`./ipc/...`、`./mcp/...`）的 `go test -race`，并在 `windows-latest` 验证全量构建、静态检查与核心测试。
+3. **持续集成（`.github/workflows/ci.yml`）**：每次推送到 `main` 或发起 PR 时，自动在 `macos-latest` 运行 `gofmt` 校验、`go vet`、`mygo vet`、全量 `go test ./...` 与核心并发包（`.`、`./backend/...`、`./cli/...`、`./ipc/...`、`./mcp/...`）的 `go test -race`，并在 `windows-latest` 验证全量构建、静态检查与核心测试，以及 SQLite 路径、备份恢复往返、本机备份目录保留和无效归档拒绝测试。
 4. **PR 模板与代码所有者**：`.github/PULL_REQUEST_TEMPLATE.md` 要求说明风险级别、验证项与回滚方式，`.github/CODEOWNERS` 标记高风险目录责任人。
 
 ### 测试时钟与时间戳约定
@@ -126,5 +126,5 @@ Aion/
 GitHub Actions 工作流 `.github/workflows/release.yml` 在推送 `v*` 标签时先后构建 macOS Universal（`.dmg`）与 Windows amd64（`aion-setup-<版本>-amd64.exe`）安装包并上传至同一个草稿 Release：
 
 - 两个平台作业在上传前都会先查询 GitHub Release；只有查询成功且该版本尚未创建或仍为草稿时，工作流才会继续。
-- `release-macos` 完成版本与 `CHANGELOG.md` 校验、完整测试集、签名/公证及草稿上传后，`release-windows` 在 `windows-latest` 上执行构建、静态检查、核心测试，并通过 `go tool mygo build -platform windows/amd64 -upload` 自动打包 NSIS `.exe` 安装包、签名更新归档与合并后的 `SHA256SUMS`。
+- `release-macos` 完成版本与 `CHANGELOG.md` 校验、完整测试集、签名/公证及草稿上传后，`release-windows` 在 `windows-latest` 上执行构建、静态检查、核心测试及同 CI 的路径/备份恢复回归，并通过 `go tool mygo build -platform windows/amd64 -upload` 自动打包 NSIS `.exe` 安装包、签名更新归档与合并后的 `SHA256SUMS`。
 - Apple 公证优先使用完整的 API Key 三项凭据，否则使用已通过校验的 Apple ID 凭据；临时签名钥匙串从创建前即登记清理路径，后续导入或公证失败时也会清理。

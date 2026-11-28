@@ -10,32 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func jobViewTitle(page NavPage) string {
-	switch page {
-	case NavJobActive:
-		return "进行中"
-	case NavJobOffer:
-		return "已获 Offer"
-	case NavJobClosed:
-		return "已结束"
-	default:
-		return "全部投递"
-	}
-}
-
-func jobViewSubtitle(page NavPage) string {
-	switch page {
-	case NavJobActive:
-		return "展示当前处于进行中流程的所有投递记录"
-	case NavJobOffer:
-		return "展示当前处于 Offer 阶段或以 Offer 结果结束的投递记录"
-	case NavJobClosed:
-		return "展示已结束流程的投递记录，保留阶段与结束原因记录"
-	default:
-		return "集中记录公司、岗位、阶段进度、投递链接与跟进历史"
-	}
-}
-
 func jobOutcomeTagColor(outcome model.JobOutcome) tagColor {
 	switch outcome {
 	case model.JobOutcomeOfferAccepted:

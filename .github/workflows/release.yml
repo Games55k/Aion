@@ -290,6 +290,8 @@ jobs:
           go vet ./...
           go tool mygo vet .
           go test ./backend/model ./backend/projects ./backend/jobapplications ./cli ./mcp
+          go test ./backend/store -run '^TestSQLiteFileURL$'
+          go test ./backend/backup -run 'TestRoundTripAndSafety|TestRestoreKeepsLocalBackupDirectory|TestRestoreWithEscapedDatabasePath|TestRejectBeforeLiveChanges'
 
       - name: Build and upload Windows exe installer and update artifacts
         env:

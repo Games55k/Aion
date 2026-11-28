@@ -40,7 +40,8 @@ Flag issues in these categories as **Important**:
 
 2. **Concurrency, Draft Safety, & UI Responsiveness**
    - Holding `Store` locks across UI rendering, compression, network I/O, or attachment copy/export.
-   - Stale background loads or external IPC/MCP sync refreshes overwriting active unsaved task or job drafts.
+   - Stale background loads or external IPC/MCP sync refreshes overwriting active unsaved task or job drafts, or rolling back newer acknowledged writes (including stage and timeline changes).
+   - Partial updates reading omitted fields outside the write transaction, allowing concurrent clients to overwrite each other’s independent edits.
    - Async save / submit races (duplicate clicks, out-of-order responses, missing close/restore guards, lost edits after a rejected save).
    - Unbounded in-memory or disk caches (thumbnails, favicons) or leaked goroutines / locks (`.aion.lock`).
 

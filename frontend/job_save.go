@@ -191,6 +191,7 @@ func (w *Workbench) markJobDirty() {
 	w.jobDirty = true
 	w.jobSaveRevision++
 	w.loadVersions["job_selection"]++
+	w.loadVersions["job_external_detail"]++
 	w.discardJobAfterSave = false
 }
 
@@ -293,6 +294,7 @@ func (w *Workbench) DiscardJobChanges() {
 	w.afterSave = nil
 	w.pendingJobSave = nil
 	w.jobSaveRevision++
+	w.loadVersions["job_external_detail"]++
 	if w.jobSaving {
 		if baseline, ok := w.inFlightJobBaseline(); ok {
 			w.resetJobEditFields(baseline)

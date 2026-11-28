@@ -280,14 +280,45 @@ func (s *Service) CountTasks(ctx context.Context) (map[string]map[model.Status]i
 // UpdateTask replaces all content fields. Changing Status appends the task to
 // the destination column. Use MoveTask to choose an explicit destination index.
 func (s *Service) UpdateTask(ctx context.Context, id string, in TaskInput) (model.Task, error) {
-	in, err := normalizeTask(in, false)
-	if err != nil {
-		return model.Task{}, err
-	}
+	return s.PatchTask(ctx, id, TaskPatch{
+		Title: &in.Title, Description: &in.Description, Status: &in.Status,
+		Priority: &in.Priority, Tags: &in.Tags, Subtasks: &in.Subtasks, DueDate: &in.DueDate,
+	})
+}
+
+// PatchTask merges fields atomically and uses the same column move semantics as UpdateTask.
+func (s *Service) PatchTask(ctx context.Context, id string, patch TaskPatch) (model.Task, error) {
 	var t model.Task
-	err = s.store.Write(ctx, func(tx *sql.Tx) error {
+	err := s.store.Write(ctx, func(tx *sql.Tx) error {
 		var err error
 		t, err = visibleTask(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		in := TaskInput{Title: t.Title, Description: t.Description, Status: t.Status,
+			Priority: t.Priority, Tags: t.Tags, Subtasks: t.Subtasks, DueDate: t.DueDate}
+		if patch.Title != nil {
+			in.Title = *patch.Title
+		}
+		if patch.Description != nil {
+			in.Description = *patch.Description
+		}
+		if patch.Status != nil {
+			in.Status = *patch.Status
+		}
+		if patch.Priority != nil {
+			in.Priority = *patch.Priority
+		}
+		if patch.Tags != nil {
+			in.Tags = *patch.Tags
+		}
+		if patch.Subtasks != nil {
+			in.Subtasks = *patch.Subtasks
+		}
+		if patch.DueDate != nil {
+			in.DueDate = *patch.DueDate
+		}
+		in, err = normalizeTask(in, false)
 		if err != nil {
 			return err
 		}

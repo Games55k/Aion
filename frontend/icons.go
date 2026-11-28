@@ -4,7 +4,6 @@ import (
 	"strings"
 	"sync"
 
-	brand "aion/assets/icon"
 	"aion/backend"
 
 	"github.com/egoist/mygo/ui"
@@ -30,9 +29,6 @@ func iconMessageSquare() *ui.SVG {
 }
 
 var (
-	aionSymbolOnce   sync.Once
-	aionSymbolParsed *ui.SVG
-
 	iconMu    sync.Mutex
 	iconCache = map[string]*ui.SVG{}
 
@@ -52,14 +48,6 @@ func loadIcon(name, shapes string) *ui.SVG {
 	svg := ui.MustParseSVG([]byte(svgOpen + shapes + svgClose))
 	iconCache[name] = svg
 	return svg
-}
-
-// AionSymbolSVG returns the Aion symbol SVG.
-func AionSymbolSVG() *ui.SVG {
-	aionSymbolOnce.Do(func() {
-		aionSymbolParsed = ui.MustParseSVG([]byte(brand.SVG))
-	})
-	return aionSymbolParsed
 }
 
 func ensureIconCache() {
@@ -121,14 +109,6 @@ func ModuleIconSVG(mod backend.ModuleDescriptor) *ui.SVG {
 	}
 }
 
-func iconArchive() *ui.SVG {
-	return loadIcon("archive", `<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>`)
-}
-
-func iconArchiveRestore() *ui.SVG {
-	return loadIcon("archive-restore", `<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h2"/><path d="M20 8v11a2 2 0 0 1-2 2h-2"/><path d="m9 15 3-3 3 3"/><path d="M12 12v9"/>`)
-}
-
 func iconArrowBigUp() *ui.SVG {
 	return loadIcon("arrow-big-up", `<path d="M9 19a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1v-6a1 1 0 0 1 1-1h3.293a.707.707 0 0 0 .5-1.207l-7.086-7.086a1 1 0 0 0-1.414 0l-7.086 7.086a.707.707 0 0 0 .5 1.207H8a1 1 0 0 1 1 1z"/>`)
 }
@@ -163,10 +143,6 @@ func iconArrowUpDown() *ui.SVG {
 
 func iconArrowUpNarrowWide() *ui.SVG {
 	return loadIcon("arrow-up-narrow-wide", `<path d="m3 8 4-4 4 4"/><path d="M7 4v16"/><path d="M11 12h4"/><path d="M11 16h7"/><path d="M11 20h10"/>`)
-}
-
-func iconAward() *ui.SVG {
-	return loadIcon("award", `<path d="m15.477 12.89 1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526"/><circle cx="12" cy="8" r="6"/>`)
 }
 
 func iconBan() *ui.SVG {
@@ -233,10 +209,6 @@ func iconCircleX() *ui.SVG {
 	return loadIcon("circle-x", `<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>`)
 }
 
-func iconClock() *ui.SVG {
-	return loadIcon("clock", `<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>`)
-}
-
 func iconCode() *ui.SVG {
 	return loadIcon("code", `<path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/>`)
 }
@@ -277,10 +249,6 @@ func iconFolder() *ui.SVG {
 	return loadIcon("folder", `<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>`)
 }
 
-func iconFolderCheck() *ui.SVG {
-	return loadIcon("folder-check", `<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="m9 13 2 2 4-4"/>`)
-}
-
 func iconFolderKanban() *ui.SVG {
 	return loadIcon("folder-kanban", `<path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/><path d="M8 10v4"/><path d="M12 10v2"/><path d="M16 10v6"/>`)
 }
@@ -291,10 +259,6 @@ func iconFolderPlus() *ui.SVG {
 
 func iconGrid2x2() *ui.SVG {
 	return loadIcon("grid-2x2", `<path d="M12 3v18"/><path d="M3 12h18"/><rect x="3" y="3" width="18" height="18" rx="2"/>`)
-}
-
-func iconHardDrive() *ui.SVG {
-	return loadIcon("hard-drive", `<path d="M10 16h.01"/><path d="M2.212 11.577a2 2 0 0 0-.212.896V18a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5.527a2 2 0 0 0-.212-.896L18.55 5.11A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M21.946 12.013H2.054"/><path d="M6 16h.01"/>`)
 }
 
 func iconHeart() *ui.SVG {
@@ -329,10 +293,6 @@ func iconOption() *ui.SVG {
 	return loadIcon("option", `<path d="M14 3h7"/><path d="M3 3h5.28a1 1 0 0 1 .948.684l5.544 16.632a1 1 0 0 0 .949.684H21"/>`)
 }
 
-func iconPalette() *ui.SVG {
-	return loadIcon("palette", `<path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>`)
-}
-
 func iconPaperclip() *ui.SVG {
 	return loadIcon("paperclip", `<path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/>`)
 }
@@ -343,10 +303,6 @@ func iconPencil() *ui.SVG {
 
 func iconPlus() *ui.SVG {
 	return loadIcon("plus", `<path d="M5 12h14"/><path d="M12 5v14"/>`)
-}
-
-func iconRefreshCw() *ui.SVG {
-	return loadIcon("refresh-cw", `<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>`)
 }
 
 func iconRocket() *ui.SVG {

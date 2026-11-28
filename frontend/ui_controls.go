@@ -125,10 +125,6 @@ func dangerButtonColors(tk *uiTokens, v buttonVariant, s buttonState) (bg, borde
 	}
 }
 
-func layerColor(base, top ui.Color) ui.Color {
-	return base.Mix(ui.RGB(top.R, top.G, top.B), float32(top.A)/255)
-}
-
 type actionIconProps struct {
 	Active bool
 	Danger bool

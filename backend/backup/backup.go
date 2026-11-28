@@ -627,7 +627,7 @@ func (s *Service) stage(ctx context.Context, source string, expected []schemaObj
 func validateDB(ctx context.Context, path string, expected []schemaObject) ([]attachment, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	u := url.URL{Scheme: "file", Path: path}
+	u := store.SQLiteFileURL(path)
 	q := url.Values{"mode": {"ro"}, "immutable": {"1"}}
 	u.RawQuery = q.Encode()
 	db, err := sql.Open("sqlite", u.String())
@@ -765,7 +765,7 @@ func (s *Service) keepLocalBackupDirectory(ctx context.Context, live *sql.DB, st
 	if p, err := s.policyLocked(ctx, live); err == nil && p.Directory != s.defaultPolicy().Directory {
 		local = p.Directory
 	}
-	u := url.URL{Scheme: "file", Path: staged}
+	u := store.SQLiteFileURL(staged)
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return err

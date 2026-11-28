@@ -173,104 +173,6 @@ func uiEmpty(c *ui.Context, p emptyProps) ui.Element {
 	return root
 }
 
-type listItem struct {
-	Key     string
-	Label   string
-	Icon    *ui.SVG
-	Extra   string
-	Actions func()
-}
-
-type listProps struct {
-	Items     []listItem
-	Active    string
-	Collapse  float32
-	RailWidth float32
-}
-
-var listTransition = ui.ElementTransition{Duration: 150 * time.Millisecond, Ease: easeOut, Colors: true}
-
-func uiList(c *ui.Context, p listProps) string {
-	tk := tokensOf(c)
-	root := ui.Column(c).Gap(2).AlignSelf(ui.Stretch)
-	clicked := ""
-	root.Children(func() {
-		for _, it := range p.Items {
-			if listRow(c.Key(it.Key), tk, it, it.Key == p.Active, p, root.LayoutBounds().W) {
-				clicked = it.Key
-			}
-		}
-	})
-	return clicked
-}
-
-func listRow(c *ui.Context, tk *uiTokens, it listItem, active bool, p listProps, width float32) bool {
-	clicked := false
-	cell := ui.Box(c).AlignSelf(ui.Stretch)
-	cell.Children(func() {
-		row := ui.ButtonBase(c).Label(it.Label).Row().Gap(12).AlignItems(ui.Center).
-			Justify(ui.Start).MinHeight(32).PaddingY(6).PaddingX(12).Radius(tk.BorderRadius).
-			FontSize(14).AlignSelf(ui.Stretch).Transition(listTransition)
-		const pad = float32(12)
-		k := min(max(p.Collapse, 0), 1)
-		fg := tk.TextSecondary
-		switch {
-		case active:
-			fg = tk.Text
-			row.Background(tk.FillSecondary).Cursor(ui.CursorPointer)
-		case row.Hovered():
-			fg = tk.Text
-			row.Background(tk.FillTertiary).Cursor(ui.CursorPointer)
-		default:
-			row.Cursor(ui.CursorPointer)
-		}
-		row.TextColor(fg)
-		var lead ui.Element
-		row.Children(func() {
-			lead = ui.Row(c).Shrink(0).Children(func() {
-				if it.Icon != nil {
-					ui.Icon(c, it.Icon).FontSize(16)
-				}
-			})
-			text := ui.Column(c).Gap(1).Grow(1).Basis(0).MinWidth(0)
-			if k > 0 {
-				text.Clip().Opacity(1 - k)
-			}
-			text.Children(func() {
-				label := ui.Text(c, it.Label).SingleLine()
-				if active {
-					label.FontWeight(500)
-				}
-			})
-			if it.Extra != "" && k < 1 {
-				ui.Text(c, it.Extra).FontSize(12).TextColor(tk.TextDescription).Shrink(0).Opacity(1 - k)
-			}
-		})
-		if k > 0 {
-			railRow(c, row, lead, k, pad, p.RailWidth, width)
-		}
-		clicked = row.Clicked()
-		if it.Actions != nil && (cell.Hovered() || cell.FocusWithin()) {
-			ui.Row(c).Absolute().Right(8).Top(0).Bottom(0).Gap(4).AlignItems(ui.Center).Children(it.Actions)
-		}
-	})
-	return clicked
-}
-
-func railRow(c *ui.Context, row, lead ui.Element, k, pad, rail, width float32) {
-	sq, glyph := row.LayoutBounds().H, lead.LayoutBounds().W
-	if sq <= 0 || glyph <= 0 || width <= 0 {
-		c.Invalidate()
-		return
-	}
-	if rail <= 0 {
-		rail = width
-	}
-	lerp := func(a, b float32) float32 { return a + (b-a)*k }
-	row.AlignSelf(ui.Start).Width(lerp(width, sq)).Gap(lerp(12, 0)).
-		Margin(0, 0, 0, lerp(0, (rail-sq)/2)).Padding(6, lerp(pad, 0), 6, lerp(pad, (sq-glyph)/2))
-}
-
 type skeletonAnimation int
 
 const (
@@ -820,11 +722,13 @@ func viewerPill(c *ui.Context, tk *uiTokens) ui.Element {
 	return ui.Row(c).Padding(4).Radius(999).Background(tk.BgLayout.Alpha(0.6)).AlignItems(ui.Center)
 }
 
+var viewerControlTransition = ui.ElementTransition{Duration: 150 * time.Millisecond, Ease: easeOut, Colors: true}
+
 func (v *imageViewer) chrome(c *ui.Context, tk *uiTokens, items []viewerItem, fit ui.Rect) bool {
 	used := false
 	icon := func(svg *ui.SVG, title string) bool {
 		b := ui.ButtonBase(c.Key(title)).Label(title).Size(36, 36).Radius(999).Justify(ui.Center).AlignItems(ui.Center).
-			Cursor(ui.CursorPointer).Transition(listTransition)
+			Cursor(ui.CursorPointer).Transition(viewerControlTransition)
 		if b.Hovered() {
 			b.Background(tk.FillTertiary).TextColor(tk.Text)
 		} else {

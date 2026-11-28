@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"aion/backend/model"
@@ -240,5 +242,23 @@ func TestValidatePathsRejectSidecarsAndTrailingSeparators(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(root, "aion.sqlite-journal")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("ValidateExportTarget created sidecar directory: %v", err)
+	}
+}
+
+// Windows drive letters must remain in the URI path, and filename punctuation must not become query or fragment data.
+func TestSQLiteFileURL(t *testing.T) {
+	for _, path := range []string{"/tmp/Aion 数据 #100%/database.sqlite", "C:/Users/Aion 数据 #100%/database.sqlite"} {
+		u := SQLiteFileURL(filepath.FromSlash(path))
+		parsed, err := url.Parse(u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := path
+		if strings.HasPrefix(path, "C:") {
+			want = "/" + path
+		}
+		if parsed.Host != "" || parsed.Path != want || parsed.RawQuery != "" || parsed.Fragment != "" {
+			t.Fatalf("SQLite URL for %q = %+v, want path %q with no authority/query/fragment", path, parsed, want)
+		}
 	}
 }

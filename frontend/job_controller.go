@@ -16,6 +16,7 @@ func (w *Workbench) runJobWorker(work func() error, onDone func(error)) {
 	if w.IsRestoring() {
 		return
 	}
+	w.loadVersions["job_external_detail"]++
 	dispatch := w.host.Dispatch
 	if dispatch == nil {
 		onDone(work())
@@ -27,6 +28,7 @@ func (w *Workbench) runJobWorker(work func() error, onDone func(error)) {
 			defer w.taskWG.Done()
 			err := work()
 			dispatch(func() {
+				w.loadVersions["job_external_detail"]++
 				onDone(err)
 				w.jobWrites[0] = nil
 				w.jobWrites = w.jobWrites[1:]

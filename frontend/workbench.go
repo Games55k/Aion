@@ -150,8 +150,6 @@ type Workbench struct {
 	taskWG       sync.WaitGroup
 
 	// Layout state
-	sideWidth      float32
-	sideExpanded   bool
 	detailExpanded bool
 	topMenuOpen    bool
 	focusFilter    string
@@ -388,8 +386,6 @@ func New(app *backend.App, host Host) *Workbench {
 	w := &Workbench{
 		app:                       app,
 		host:                      host,
-		sideWidth:                 240,
-		sideExpanded:              true,
 		detailExpanded:            false,
 		activeModule:              "projects",
 		hiddenModules:             make(map[string]bool),

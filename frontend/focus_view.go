@@ -132,8 +132,18 @@ func (w *Workbench) focusActiveJobs() []model.JobApplication {
 func (w *Workbench) focusBadgeCount() int {
 	total := 0
 	if w.IsModuleVisible("projects") {
-		ft := w.computeFocusTasks()
-		total += ft.OverdueCount + ft.InProgressCnt
+		today := w.now().Local().Format("2006-01-02")
+		for _, task := range w.focusTasks {
+			if task.Status == model.Done {
+				continue
+			}
+			if task.DueDate != "" && task.DueDate < today {
+				total++
+			}
+			if task.Status == model.InProgress {
+				total++
+			}
+		}
 	}
 	if w.IsModuleVisible("job_applications") {
 		total += w.jobStats.Active
@@ -499,32 +509,4 @@ func (w *Workbench) renderFocusJobRow(c *ui.Context, tk *uiTokens, app model.Job
 			ui.Box(c).Size(28, 28).Shrink(0)
 		}
 	})
-}
-
-func priorityLabel(p model.Priority) string {
-	switch p {
-	case model.Urgent:
-		return "紧急"
-	case model.High:
-		return "高"
-	case model.Medium:
-		return "中"
-	case model.Low:
-		return "低"
-	default:
-		return "无"
-	}
-}
-
-func priorityTagColor(p model.Priority) tagColor {
-	switch p {
-	case model.Urgent:
-		return tagError
-	case model.High:
-		return tagOrange
-	case model.Medium:
-		return tagProcessing
-	default:
-		return tagGray
-	}
 }

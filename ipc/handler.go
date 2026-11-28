@@ -84,25 +84,9 @@ func (h *Handler) Call(ctx context.Context, method string, rawParams json.RawMes
 		if strings.TrimSpace(p.ID) == "" {
 			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
 		}
-		existing, err := h.findProject(ctx, p.ID)
-		if err != nil {
-			return nil, err
-		}
-		in := projects.ProjectInput{
-			Name:        existing.Name,
-			Icon:        existing.Icon,
-			Description: existing.Description,
-		}
-		if p.Name != nil {
-			in.Name = *p.Name
-		}
-		if p.Icon != nil {
-			in.Icon = *p.Icon
-		}
-		if p.Description != nil {
-			in.Description = *p.Description
-		}
-		updated, err := h.app.Projects.UpdateProject(ctx, p.ID, in)
+		updated, err := h.app.Projects.PatchProject(ctx, p.ID, projects.ProjectPatch{
+			Name: p.Name, Icon: p.Icon, Description: p.Description,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -276,41 +260,10 @@ func (h *Handler) Call(ctx context.Context, method string, rawParams json.RawMes
 		if strings.TrimSpace(p.ID) == "" {
 			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
 		}
-		existing, err := h.app.Projects.GetTask(ctx, p.ID)
-		if err != nil {
-			return nil, err
-		}
-		in := projects.TaskInput{
-			Title:       existing.Title,
-			Description: existing.Description,
-			Status:      existing.Status,
-			Priority:    existing.Priority,
-			Tags:        existing.Tags,
-			Subtasks:    existing.Subtasks,
-			DueDate:     existing.DueDate,
-		}
-		if p.Title != nil {
-			in.Title = *p.Title
-		}
-		if p.Description != nil {
-			in.Description = *p.Description
-		}
-		if p.Status != nil {
-			in.Status = *p.Status
-		}
-		if p.Priority != nil {
-			in.Priority = *p.Priority
-		}
-		if p.Tags != nil {
-			in.Tags = *p.Tags
-		}
-		if p.Subtasks != nil {
-			in.Subtasks = *p.Subtasks
-		}
-		if p.DueDate != nil {
-			in.DueDate = *p.DueDate
-		}
-		updated, err := h.app.Projects.UpdateTask(ctx, p.ID, in)
+		updated, err := h.app.Projects.PatchTask(ctx, p.ID, projects.TaskPatch{
+			Title: p.Title, Description: p.Description, Status: p.Status,
+			Priority: p.Priority, Tags: p.Tags, Subtasks: p.Subtasks, DueDate: p.DueDate,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -421,39 +374,11 @@ func (h *Handler) Call(ctx context.Context, method string, rawParams json.RawMes
 		if strings.TrimSpace(p.ID) == "" {
 			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
 		}
-		existing, err := h.app.JobApplications.Get(ctx, p.ID)
-		if err != nil {
-			return nil, err
-		}
-		in := jobapplications.UpdateDetailsInput{
-			ID:             p.ID,
-			CompanyName:    existing.CompanyName,
-			PositionName:   existing.PositionName,
-			AppliedDate:    existing.AppliedDate,
-			ApplicationURL: existing.ApplicationURL,
-			Channel:        existing.Channel,
-			Notes:          existing.Notes,
-			ClosureReason:  p.ClosureReason,
-		}
-		if p.CompanyName != nil {
-			in.CompanyName = *p.CompanyName
-		}
-		if p.PositionName != nil {
-			in.PositionName = *p.PositionName
-		}
-		if p.AppliedDate != nil {
-			in.AppliedDate = *p.AppliedDate
-		}
-		if p.ApplicationURL != nil {
-			in.ApplicationURL = *p.ApplicationURL
-		}
-		if p.Channel != nil {
-			in.Channel = *p.Channel
-		}
-		if p.Notes != nil {
-			in.Notes = *p.Notes
-		}
-		updated, err := h.app.JobApplications.UpdateDetails(ctx, in)
+		updated, err := h.app.JobApplications.PatchDetails(ctx, jobapplications.DetailsPatch{
+			ID: p.ID, CompanyName: p.CompanyName, PositionName: p.PositionName,
+			AppliedDate: p.AppliedDate, ApplicationURL: p.ApplicationURL,
+			Channel: p.Channel, Notes: p.Notes, ClosureReason: p.ClosureReason,
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -582,19 +507,6 @@ func (h *Handler) Call(ctx context.Context, method string, rawParams json.RawMes
 	default:
 		return nil, &RPCError{Code: ErrCodeUnknownMethod, Message: fmt.Sprintf("unknown method %q", method)}
 	}
-}
-
-func (h *Handler) findProject(ctx context.Context, id string) (model.Project, error) {
-	all, err := h.app.Projects.ListProjects(ctx, projects.ProjectFilter{})
-	if err != nil {
-		return model.Project{}, err
-	}
-	for _, p := range all {
-		if p.ID == id {
-			return p, nil
-		}
-	}
-	return model.Project{}, model.ErrNotFound
 }
 
 func (h *Handler) workspaceSummary(ctx context.Context) (WorkspaceSummary, error) {
