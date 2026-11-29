@@ -72,3 +72,5 @@ jobs:
           go test ./backend/model ./backend/projects ./backend/jobapplications ./cli ./mcp
           go test ./backend/store -run '^TestSQLiteFileURL$'
           go test ./backend/backup -run 'TestRoundTripAndSafety|TestRestoreKeepsLocalBackupDirectory|TestRestoreWithEscapedDatabasePath|TestRejectBeforeLiveChanges'
+          go test ./frontend -run 'TestAttachmentOpenCopy|TestSettingsMCPCard' -count=5
+          go test ./frontend -run 'TestPlatformMCPAndCLICommands|TestWindowsCLICommandsExecute'

@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -138,6 +139,9 @@ func (w *Workbench) renderTaskDetailModal(c *ui.Context, tk *uiTokens) {
 						})
 					}
 
+					if w.attachmentOpenTaskID == t.ID && w.attachmentOpenErr != "" {
+						uiAlert(c.Key("attachment-open-error"), "附件打开失败", alertProps{Type: alertError, Description: w.attachmentOpenErr})
+					}
 					if w.attachmentExportTaskID == t.ID && w.attachmentExportErr != "" {
 						uiAlert(c.Key("attachment-export-error"), "附件导出失败", alertProps{Type: alertError, Description: w.attachmentExportErr})
 					}
@@ -700,7 +704,7 @@ func (w *Workbench) renderAttachmentsSection(c *ui.Context, tk *uiTokens) {
 							Variant: buttonDefault,
 							Size:    sizeSmall,
 						}).Label("打开附件 " + att.Name).Clicked() {
-							w.openOrRevealAttachment(w.host.OpenPath, att)
+							w.openAttachment(att)
 						}
 
 						if uiButton(c.Key("reveal-att-"+att.ID), "Finder", buttonProps{
@@ -727,6 +731,23 @@ func (w *Workbench) renderAttachmentsSection(c *ui.Context, tk *uiTokens) {
 				})
 			}
 		})
+	})
+}
+
+func (w *Workbench) openAttachment(att model.Attachment) {
+	if !w.host.AttachmentOpenCopy {
+		w.openOrRevealAttachment(w.host.OpenPath, att)
+		return
+	}
+	if w.host.OpenPath == nil || w.IsBusy() || w.IsRestoring() {
+		return
+	}
+	w.attachmentOpenErr = ""
+	w.attachmentOpenTaskID = att.TaskID
+	service, open := w.app.Attachments, w.host.OpenPath
+	w.runAsyncTask("正在打开附件...", func(ctx context.Context) func() {
+		err := service.OpenCopy(ctx, att.ID, open)
+		return func() { w.attachmentOpenErr = operationError(err) }
 	})
 }
 

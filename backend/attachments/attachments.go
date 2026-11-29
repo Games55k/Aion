@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -22,7 +23,11 @@ import (
 	"aion/backend/store"
 )
 
-type Service struct{ store *store.Store }
+type Service struct {
+	store    *store.Store
+	openMu   sync.Mutex
+	openDirs []string
+}
 
 // MaxFileBytes matches the V1 per-file backup limit. Full backups also impose
 // independent limits on the total size and number of attachments.
@@ -273,6 +278,49 @@ func (s *Service) export(ctx context.Context, attachmentID, destinationPath stri
 	return s.store.Exclusive(ctx, func(_ *sql.DB) error {
 		return s.store.PublishExportFile(stagePath, resolvedDest, allowOverwrite)
 	})
+}
+
+// OpenCopy opens a verified copy with the original extension, so Windows can
+// select an application by extension without allowing it to edit managed data.
+// Successful copies remain available until CloseOpenCopies at application shutdown.
+func (s *Service) OpenCopy(ctx context.Context, attachmentID string, open func(string) error) error {
+	var a model.Attachment
+	err := s.store.Read(ctx, func(tx *sql.Tx) error {
+		var err error
+		a, err = visibleAttachment(ctx, tx, attachmentID)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "aion-open-*")
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "attachment"+filepath.Ext(a.Name))
+	err = s.Export(ctx, attachmentID, path)
+	if err == nil {
+		err = open(path)
+	}
+	if err != nil {
+		return errors.Join(err, os.RemoveAll(dir))
+	}
+	s.openMu.Lock()
+	s.openDirs = append(s.openDirs, dir)
+	s.openMu.Unlock()
+	return nil
+}
+
+// CloseOpenCopies removes session copies after attachment workers have stopped.
+func (s *Service) CloseOpenCopies() error {
+	s.openMu.Lock()
+	defer s.openMu.Unlock()
+	var err error
+	for _, dir := range s.openDirs {
+		err = errors.Join(err, os.RemoveAll(dir))
+	}
+	s.openDirs = nil
+	return err
 }
 
 // Remove drops a visible attachment's metadata. GC reclaims its physical file;

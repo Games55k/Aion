@@ -3,6 +3,7 @@ package frontend
 import (
 	"context"
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -229,14 +230,20 @@ func TestSettingsMCPCardCopiesAntigravityAndCodexConfig(t *testing.T) {
 		t.Fatalf("click 复制 Codex 命令: %v", err)
 	}
 	wantCmd := "codex mcp add aion -- '/Applications/My Apps/Aion.app/Contents/MacOS/Aion' mcp -data-dir '/tmp/aion data'"
+	if runtime.GOOS == "windows" {
+		wantCmd = formatCodexMCPCommand(info, "windows")
+	}
 	if got := tt.Clipboard(); got != wantCmd {
 		t.Fatalf("unexpected Codex command:\ngot:  %s\nwant: %s", got, wantCmd)
 	}
 
-	if err := tt.Click("复制 CLI 软链命令"); err != nil {
+	if err := tt.Click(cliInstallButtonLabel()); err != nil {
 		t.Fatalf("click 复制 CLI 软链命令: %v", err)
 	}
 	wantLink := "mkdir -p ~/.local/bin && ln -sf '/Applications/My Apps/Aion.app/Contents/MacOS/Aion' ~/.local/bin/aion"
+	if runtime.GOOS == "windows" {
+		wantLink = formatCLIInstallCommand(info, "windows")
+	}
 	if got := tt.Clipboard(); got != wantLink {
 		t.Fatalf("unexpected CLI symlink command:\ngot:  %s\nwant: %s", got, wantLink)
 	}

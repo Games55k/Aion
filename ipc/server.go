@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const maxMessageBytes = 8 * 1024 * 1024 // 8 MiB per local RPC frame
+const maxMessageBytes = 8 * 1024 * 1024 // 8 MiB per local RPC request
 
 // Server exposes a Handler on a local Unix domain socket owned by the running GUI process.
 type Server struct {

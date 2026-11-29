@@ -90,10 +90,12 @@ type UpdateCapability struct {
 // Host provides desktop OS integrations (file dialogs, Finder, default app, theme sync, updates)
 // so that the UI works natively in a desktop window and deterministically in headless tests.
 type Host struct {
-	PickOpenFiles        func(title string, multiple bool, extensions ...string) ([]string, error)
-	PickDirectory        func(title, defaultPath string) (string, error)
-	PickSaveFile         func(title, defaultName string, extensions ...string) (string, error)
-	OpenPath             func(path string) error
+	PickOpenFiles func(title string, multiple bool, extensions ...string) ([]string, error)
+	PickDirectory func(title, defaultPath string) (string, error)
+	PickSaveFile  func(title, defaultName string, extensions ...string) (string, error)
+	OpenPath      func(path string) error
+	// AttachmentOpenCopy opens a verified temporary copy for extension-based OS associations.
+	AttachmentOpenCopy   bool
 	RevealPath           func(path string) error
 	OpenURL              func(url string) error
 	SetTheme             func(theme string)
@@ -366,6 +368,8 @@ type Workbench struct {
 	lastExportedZipPath       string
 	backupExportErr           string
 	attachmentExportErr       string
+	attachmentOpenErr         string
+	attachmentOpenTaskID      string
 	attachmentExportTaskID    string
 	lastRestoreResult         *backup.RestoreResult
 	lastRestoreError          string

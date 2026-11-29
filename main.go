@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -220,10 +221,7 @@ func run(dataDir, snapshotPath string) error {
 			},
 		})
 
-		mcpCap := frontend.MCPCapability{
-			ExecutablePath: resolveExecutablePath(),
-			DataDirArg:     dataDir,
-		}
+		mcpCap := localMCPCapability(app)
 		if srv, err := ipc.StartServer(app.DataDir(), ipc.NewHandler(app, func(ev ipc.ChangeEvent) {
 			win.Update(func() {
 				wb.HandleExternalChange(frontend.ExternalChange{
@@ -284,6 +282,7 @@ func run(dataDir, snapshotPath string) error {
 					CreateDirectories: true,
 				})
 			},
+			AttachmentOpenCopy: runtime.GOOS == "windows",
 			OpenPath: func(path string) error {
 				return mygo.Shell.OpenPath(path)
 			},
@@ -345,6 +344,11 @@ func run(dataDir, snapshotPath string) error {
 		return fmt.Errorf("app run error: %w", err)
 	}
 	return nil
+}
+
+// localMCPCapability binds copied launch commands to the open GUI instance.
+func localMCPCapability(app *backend.App) frontend.MCPCapability {
+	return frontend.MCPCapability{ExecutablePath: resolveExecutablePath(), DataDirArg: app.DataDir()}
 }
 
 func newShutdownFunc(wb *frontend.Workbench, app *backend.App, beforeClose ...func()) func() {

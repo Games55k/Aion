@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"encoding/json"
+	"runtime"
 	"strings"
 )
 
@@ -69,19 +70,49 @@ func FormatMCPJSONConfig(info MCPCapability) string {
 
 // FormatCodexMCPCommand formats a shell command that registers Aion as a stdio MCP server in Codex.
 func FormatCodexMCPCommand(info MCPCapability) string {
+	return formatCodexMCPCommand(info, runtime.GOOS)
+}
+
+func formatCodexMCPCommand(info MCPCapability, platform string) string {
 	cmd, args := mcpCommandAndArgs(info)
 	parts := make([]string, 0, 5+len(args))
-	parts = append(parts, "codex", "mcp", "add", "aion", "--", shellQuote(cmd))
+	parts = append(parts, "codex", "mcp", "add", "aion", "--", commandQuote(cmd, platform))
 	for _, a := range args {
-		parts = append(parts, shellQuote(a))
+		parts = append(parts, commandQuote(a, platform))
 	}
 	return strings.Join(parts, " ")
 }
 
-// FormatCLISymlinkCommand formats a shell command that installs an `aion` CLI symlink in ~/.local/bin.
+// FormatCLISymlinkCommand formats the platform CLI installation command.
 func FormatCLISymlinkCommand(info MCPCapability) string {
+	return formatCLIInstallCommand(info, runtime.GOOS)
+}
+
+func formatCLIInstallCommand(info MCPCapability, platform string) string {
 	cmd, _ := mcpCommandAndArgs(info)
+	if platform == "windows" {
+		return "$bin = [IO.Path]::GetDirectoryName(" + powershellQuote(cmd) + "); " +
+			"$userPath = [Environment]::GetEnvironmentVariable('Path', 'User'); " +
+			"if ($bin -notin ($userPath -split ';')) { [Environment]::SetEnvironmentVariable('Path', ($bin + ';' + $userPath), 'User') }; " +
+			"$env:Path = $bin + ';' + $env:Path"
+	}
 	return "mkdir -p ~/.local/bin && ln -sf " + shellQuote(cmd) + " ~/.local/bin/aion"
+}
+
+func powershellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
+func commandQuote(s, platform string) string {
+	if platform == "windows" {
+		return powershellQuote(s)
+	}
+	return shellQuote(s)
+}
+
+func cliInstallButtonLabel() string {
+	if runtime.GOOS == "windows" {
+		return "复制 CLI 安装命令（PowerShell）"
+	}
+	return "复制 CLI 软链命令"
 }
 
 func shellQuote(s string) string {

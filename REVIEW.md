@@ -53,6 +53,7 @@ Flag issues in these categories as **Important**:
    - Release workflow leaking secrets/keychains or uploading without confirming an absent tag or existing draft release.
 
 4. **Cross-Platform & Build Regressions**
+   - Copied shell commands must use the destination platform’s quoting and resolved instance paths; extension-based attachment opening must also support historical extensionless storage.
    - Breaking macOS or Windows compilation (`*_unix.go` / `*_windows.go` parity, path handling, socket/lock behavior).
    - Introducing wall-clock flakiness or `time.Sleep` in tests instead of deterministic clocks (`Now`) and channels.
 

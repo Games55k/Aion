@@ -427,7 +427,7 @@ func (w *Workbench) renderSettingsMCPCard(c *ui.Context, tk *uiTokens) {
 			}).Clicked() {
 				c.Services().WriteClipboard(FormatCodexMCPCommand(info))
 			}
-			if uiButton(c, "复制 CLI 软链命令", buttonProps{
+			if uiButton(c, cliInstallButtonLabel(), buttonProps{
 				Variant: buttonDefault,
 				Size:    sizeSmall,
 			}).Clicked() {

@@ -5,6 +5,7 @@ package backend
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -176,6 +177,11 @@ func (a *App) schedule(ctx context.Context) {
 // Close cancels and joins the in-process backup scheduler before closing SQLite.
 // Call after UI commands have drained. Repeated calls are safe.
 func (a *App) Close() error {
-	a.once.Do(func() { a.cancel(); a.workers.Wait(); a.closeErr = a.s.Close(); close(a.errors) })
+	a.once.Do(func() {
+		a.cancel()
+		a.workers.Wait()
+		a.closeErr = errors.Join(a.Attachments.CloseOpenCopies(), a.s.Close())
+		close(a.errors)
+	})
 	return a.closeErr
 }

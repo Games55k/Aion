@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image/png"
 	"io"
 	"log"
@@ -190,5 +191,46 @@ func TestRunMCPSubcommandStdioRoundTrip(t *testing.T) {
 	}
 	if !strings.Contains(lines[1], `\"trash_count\": 0`) || !strings.Contains(lines[1], `"isError":false`) {
 		t.Fatalf("unexpected workspace summary response: %s", lines[1])
+	}
+}
+
+// Copied MCP configuration must retain the GUI's absolute data directory for default and relative custom launches.
+func TestLocalMCPCapabilityUsesResolvedDataDir(t *testing.T) {
+	for _, custom := range []bool{false, true} {
+		t.Run(map[bool]string{false: "default", true: "relative"}[custom], func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("HOME", root)
+			t.Setenv("APPDATA", root)
+			t.Setenv("XDG_CONFIG_HOME", root)
+			dir := ""
+			if custom {
+				relativeRoot, err := os.MkdirTemp(".", ".aion-data-dir-test-*")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.RemoveAll(relativeRoot) })
+				dir = filepath.Join(relativeRoot, "custom data")
+			}
+			app, err := backend.Open(context.Background(), backend.Options{DataDir: dir, DisableScheduler: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer app.Close()
+			info := localMCPCapability(app)
+			if !filepath.IsAbs(info.DataDirArg) || info.DataDirArg != app.DataDir() {
+				t.Fatalf("capability dir=%q app=%q", info.DataDirArg, app.DataDir())
+			}
+			var parsed struct {
+				MCPServers map[string]struct {
+					Args []string `json:"args"`
+				} `json:"mcpServers"`
+			}
+			if err := json.Unmarshal([]byte(frontend.FormatMCPJSONConfig(info)), &parsed); err != nil {
+				t.Fatal(err)
+			}
+			if got := parsed.MCPServers["aion"].Args; len(got) != 3 || got[1] != "-data-dir" || got[2] != app.DataDir() {
+				t.Fatalf("args=%v", got)
+			}
+		})
 	}
 }
