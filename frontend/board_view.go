@@ -76,213 +76,222 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 		return
 	}
 	p := *proj
+	reduceMotion := c.Preferences().ReduceMotion
 
-	ui.Column(c).Fill().Background(tk.BgLayout).Children(func() {
-		// 1. Clean Two-Row Board Header:
-		//    Row 1: Project switcher pills (zero-shift hover edit slot) + subtle project actions
-		//    Row 2: Task search / priority / due-date / tag filters + "+ 新建任务"
-		ui.Column(c).Padding(16, 48, 16, 48).Gap(12).AlignSelf(ui.Stretch).Children(func() {
-			// Row 1: Project Switcher & Project Actions
-			ui.Row(c).Gap(16).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
-				// Active Project Pills + All Projects & New Project Shortcuts (shared elastic pill with wrap-row guard)
-				projTrack := ui.Row(c.Key("board-proj-track")).Gap(8).AlignItems(ui.Center).Wrap().Grow(1).MinWidth(0)
-				projPillState := ui.Local(projTrack, "elastic-pill", func() elasticPillState { return elasticPillState{} })
-				projPillSpec := elasticPillSpec{
-					Background: tk.FillTertiary,
-					Radius:     40,
+	// 1. Clean Two-Row Board Header (direct children of workspace-tab-projects so Enter transitions run on page switch):
+	//    Row 1: Project switcher pills (zero-shift hover edit slot) + subtle project actions
+	//    Row 2: Task search / priority / due-date / tag filters + "+ 新建任务"
+	ui.Column(c.Key("board-header-row1")).Padding(16, 48, 0, 48).AlignSelf(ui.Stretch).Children(func() {
+		// Row 1: Project Switcher & Project Actions
+		ui.Row(c).Gap(16).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
+			// Active Project Pills + All Projects & New Project Shortcuts (shared elastic pill with wrap-row guard)
+			projTrack := ui.Row(c.Key("board-proj-track")).Gap(8).AlignItems(ui.Center).Wrap().Grow(1).MinWidth(0)
+			projPillState := ui.Local(projTrack, "elastic-pill", func() elasticPillState { return elasticPillState{} })
+			projPillSpec := elasticPillSpec{
+				Background: tk.FillTertiary,
+				Radius:     40,
+			}
+			useStaticProjPill := !projPillState.initialized || c.Instant()
+			var activeProjRect ui.Rect
+			activeProjKey := ""
+			projTrack.Children(func() {
+				allProjBtn := uiActionIcon(c.Key("board-all-projects"), iconLayoutGrid(), actionIconProps{
+					Title: "所有项目",
+				}).Transition(projectNavSharedTransition(projectNavBackMatch{}, true, reduceMotion))
+				if allProjBtn.Clicked() {
+					w.NavigateTo(NavAllProjects)
 				}
-				useStaticProjPill := !projPillState.initialized || c.Instant()
-				var activeProjRect ui.Rect
-				activeProjKey := ""
-				projTrack.Children(func() {
-					if uiActionIcon(c.Key("board-all-projects"), iconLayoutGrid(), actionIconProps{
-						Title: "所有项目",
-					}).Clicked() {
-						w.NavigateTo(NavAllProjects)
+				for _, ap := range w.activeProjects {
+					projItem := ap
+					active := projItem.ID == p.ID
+					sum := w.projectSummaries[projItem.ID]
+					pillWrap := ui.Row(c.Key("board-proj-wrap-"+projItem.ID)).Height(36).Padding(0, 10, 0, 14).Gap(6).
+						Radius(40).AlignItems(ui.Center)
+					hovered := pillWrap.Hovered()
+					if hovered && !active {
+						pillWrap.Background(tk.FillTertiary)
 					}
-					for _, ap := range w.activeProjects {
-						projItem := ap
-						active := projItem.ID == p.ID
-						sum := w.projectSummaries[projItem.ID]
-						pillWrap := ui.Row(c.Key("board-proj-wrap-"+projItem.ID)).Height(36).Padding(0, 10, 0, 14).Gap(6).
-							Radius(40).AlignItems(ui.Center)
-						hovered := pillWrap.Hovered()
-						if hovered && !active {
-							pillWrap.Background(tk.FillTertiary)
+					pillWrap.Children(func() {
+						if active && useStaticProjPill {
+							renderStaticFallbackPill(c, projPillSpec)
 						}
-						pillWrap.Children(func() {
-							if active && useStaticProjPill {
-								renderStaticFallbackPill(c, projPillSpec)
-							}
-							btn := ui.ButtonBase(c.Key("board-proj-" + projItem.ID)).
-								AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(projItem.Name)
-							if active {
-								btn.TextColor(tk.Text).FontWeight(600)
-							} else if hovered {
-								btn.TextColor(tk.Text).FontWeight(500)
-							} else {
-								btn.TextColor(tk.TextSecondary).FontWeight(500)
-							}
-							btn.Children(func() {
-								ui.Text(c, projItem.Name).FontSize(14).SingleLine()
-							})
-							if btn.Clicked() && !active {
-								w.SelectProject(projItem.ID)
-							}
-
-							// Fixed-footprint trailing slot: swaps count with edit icon on hover with 0px width shift.
-							ui.Box(c).MinWidth(28).Height(28).Center().Shrink(0).Children(func() {
-								cnt := ui.Text(c, fmt.Sprintf("%d/%d", sum.Done, sum.Total)).
-									Font("monospace").FontSize(13).TextColor(tk.TextSecondary).SingleLine()
-								if hovered {
-									cnt.Opacity(0)
-									editBtn := uiActionIcon(c.Key("edit-proj-"+projItem.ID), iconPencil(), actionIconProps{
-										Title: "编辑项目: " + projItem.Name,
-									}).Absolute()
-									if editBtn.Clicked() {
-										w.OpenEditProjectModal(projItem)
-									}
-								}
-							})
-						})
+						btn := ui.ButtonBase(c.Key("board-proj-" + projItem.ID)).
+							AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(projItem.Name)
 						if active {
-							activeProjKey = projItem.ID
-							activeProjRect = pillWrap.Bounds()
+							btn.Transition(projectNavSharedTransition(projectNavTitleMatch{ProjectID: projItem.ID}, true, reduceMotion))
 						}
-					}
-					if p.Archived {
-						ui.Row(c).Height(36).PaddingX(14).Gap(8).Radius(40).Background(tk.FillTertiary).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, p.Name).FontSize(14).FontWeight(600).TextColor(tk.Text).SingleLine()
-							ui.Text(c, "已归档").FontSize(14).TextColor(tk.Primary).SingleLine()
-						})
-					}
-					if len(w.archivedProjects) > 0 {
-						archBtn := ui.ButtonBase(c.Key("board-archived-link")).Height(36).PaddingX(12).Gap(8).
-							Radius(40).AlignItems(ui.Center).Cursor(ui.CursorPointer).
-							TextColor(tk.TextSecondary).Label("已归档项目")
-						if archBtn.Hovered() {
-							archBtn.Background(tk.FillTertiary).TextColor(tk.Text)
+						if active && w.projectsFocusBoard {
+							w.projectsFocusBoard = false
+							btn.Focus()
 						}
-						archBtn.Children(func() {
-							ui.Text(c, fmt.Sprintf("已归档 (%d)", len(w.archivedProjects))).FontSize(14).SingleLine()
-						})
-						if archBtn.Clicked() {
-							w.NavigateTo(NavArchivedProjects)
-						}
-					}
-					if uiActionIcon(c.Key("board-new-project"), iconPlus(), actionIconProps{
-						Title: "新建项目",
-					}).Clicked() {
-						w.OpenCreateProjectModal()
-					}
-				})
-				applyElasticPill(c, projTrack, projPillState, activeProjKey, activeProjRect, projPillSpec)
-
-				// Right: Subtle Project Management Actions
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-					if uiButton(c, "编辑项目", buttonProps{Variant: buttonText, Size: sizeSmall}).Clicked() {
-						w.OpenEditProjectModal(p)
-					}
-					if p.Archived {
-						if uiButton(c, "恢复归档", buttonProps{Variant: buttonText, Size: sizeSmall}).Clicked() {
-							w.UnarchiveProject(p.ID)
-						}
-					} else {
-						if uiButton(c, "归档项目", buttonProps{Variant: buttonText, Size: sizeSmall}).Clicked() {
-							w.ArchiveProject(p.ID)
-						}
-					}
-					if uiButton(c, "移入回收站", buttonProps{Variant: buttonText, Size: sizeSmall, Danger: true}).
-						Label("将项目移入回收站").Clicked() {
-						w.SoftDeleteProject(p.ID)
-					}
-				})
-			})
-
-			// Row 2: Task Filter Controls + Inline Tag Pills + Create Task CTA
-			ui.Row(c).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
-				ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-					ui.Box(c).Width(180).Children(func() {
-						beforeQ := w.searchQuery
-						uiSearchBar(c, &w.searchQuery, searchBarProps{
-							Placeholder: "筛选",
-							ShortKey:    "mod+f",
-							Size:        sizeSmall,
-						}).Label("搜索任务")
-						if w.searchQuery != beforeQ {
-							w.applyBoardFilters()
-						}
-					})
-
-					ui.Box(c).Width(116).Children(func() {
-						beforeP := w.priorityFilter
-						uiSelect(c.Key("priority-filter"), &w.priorityFilter, selectProps{
-							Placeholder: "优先级",
-							Size:        sizeSmall,
-							Options:     priorityFilterOptions,
-						}).Label("按优先级筛选")
-						if w.priorityFilter != beforeP {
-							w.applyBoardFilters()
-						}
-					})
-
-					ui.Box(c).Width(116).Children(func() {
-						beforeD := w.dueDateFilter
-						uiSelect(c.Key("due-filter"), &w.dueDateFilter, selectProps{
-							Placeholder: "截止日期",
-							Size:        sizeSmall,
-							Options:     dueDateFilterOptions,
-						}).Label("按截止日期筛选")
-						if w.dueDateFilter != beforeD {
-							w.applyBoardFilters()
-						}
-					})
-
-					for _, tag := range w.allBoardTags {
-						active := slices.Contains(w.tagFilters, tag)
-						pill := ui.ButtonBase(c.Key("filter-tag-" + tag)).Height(28).PaddingX(12).Radius(40).
-							FontSize(14).AlignItems(ui.Center).Cursor(ui.CursorPointer)
 						if active {
-							pill.Background(tk.Primary).TextColor(ui.RGB(255, 255, 255)).FontWeight(500)
+							btn.TextColor(tk.Text).FontWeight(600)
+						} else if hovered {
+							btn.TextColor(tk.Text).FontWeight(500)
 						} else {
-							pill.Background(tk.FillTertiary).TextColor(tk.TextSecondary)
+							btn.TextColor(tk.TextSecondary).FontWeight(500)
 						}
-						pill.Label("筛选标签 " + tag)
-						pill.Children(func() {
-							ui.Text(c, "#"+tag).SingleLine()
+						btn.Children(func() {
+							ui.Text(c, projItem.Name).FontSize(14).SingleLine()
 						})
-						if pill.Clicked() {
-							w.ToggleTagFilter(tag)
+						if btn.Clicked() && !active {
+							w.SelectProject(projItem.ID)
 						}
-					}
-					if w.HasBoardFilters() {
-						if uiButton(c, "清除筛选", buttonProps{Variant: buttonText, Size: sizeSmall}).Clicked() {
-							w.ClearBoardFilters()
-						}
-					}
-				})
 
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-					if uiButton(c, "+ 新建任务", buttonProps{Variant: buttonDefault, Size: sizeSmall}).Clicked() {
-						w.OpenCreateTaskModal(model.Planned)
+						// Fixed-footprint trailing slot: swaps count with edit icon on hover with 0px width shift.
+						ui.Box(c).MinWidth(28).Height(28).Center().Shrink(0).Children(func() {
+							cnt := ui.Text(c, fmt.Sprintf("%d/%d", sum.Done, sum.Total)).
+								Font("monospace").FontSize(13).TextColor(tk.TextSecondary).SingleLine()
+							if hovered {
+								cnt.Opacity(0)
+								editBtn := uiActionIcon(c.Key("edit-proj-"+projItem.ID), iconPencil(), actionIconProps{
+									Title: "编辑项目: " + projItem.Name,
+								}).Absolute()
+								if editBtn.Clicked() {
+									w.OpenEditProjectModal(projItem)
+								}
+							}
+						})
+					})
+					if active {
+						activeProjKey = projItem.ID
+						activeProjRect = pillWrap.Bounds()
 					}
-				})
+				}
+				if p.Archived {
+					ui.Row(c).Height(36).PaddingX(14).Gap(8).Radius(40).Background(tk.FillTertiary).AlignItems(ui.Center).Children(func() {
+						ui.Text(c.Key("board-proj-title-"+p.ID), p.Name).FontSize(14).FontWeight(600).TextColor(tk.Text).SingleLine().
+							Transition(projectNavSharedTransition(projectNavTitleMatch{ProjectID: p.ID}, true, reduceMotion))
+						ui.Text(c, "已归档").FontSize(14).TextColor(tk.Primary).SingleLine()
+					})
+				}
+				if len(w.archivedProjects) > 0 {
+					archBtn := ui.ButtonBase(c.Key("board-archived-link")).Height(36).PaddingX(12).Gap(8).
+						Radius(40).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+						TextColor(tk.TextSecondary).Label("已归档项目")
+					if archBtn.Hovered() {
+						archBtn.Background(tk.FillTertiary).TextColor(tk.Text)
+					}
+					archBtn.Children(func() {
+						ui.Text(c, fmt.Sprintf("已归档 (%d)", len(w.archivedProjects))).FontSize(14).SingleLine()
+					})
+					if archBtn.Clicked() {
+						w.NavigateTo(NavArchivedProjects)
+					}
+				}
+				if uiActionIcon(c.Key("board-new-project"), iconPlus(), actionIconProps{
+					Title: "新建项目",
+				}).Clicked() {
+					w.OpenCreateProjectModal()
+				}
+			})
+			applyElasticPill(c, projTrack, projPillState, activeProjKey, activeProjRect, projPillSpec)
+
+			// Right: Subtle Project Management Actions
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if uiButton(c, "编辑项目", buttonProps{Variant: buttonText, Size: sizeSmall}).Clicked() {
+					w.OpenEditProjectModal(p)
+				}
+				if p.Archived {
+					if uiButton(c, "恢复归档", buttonProps{Variant: buttonText, Size: sizeSmall}).Clicked() {
+						w.UnarchiveProject(p.ID)
+					}
+				} else {
+					if uiButton(c, "归档项目", buttonProps{Variant: buttonText, Size: sizeSmall}).Clicked() {
+						w.ArchiveProject(p.ID)
+					}
+				}
+				if uiButton(c, "移入回收站", buttonProps{Variant: buttonText, Size: sizeSmall, Danger: true}).
+					Label("将项目移入回收站").Clicked() {
+					w.SoftDeleteProject(p.ID)
+				}
 			})
 		})
+	})
 
-		// 2. Three-Column Flat Neutral Kanban Lanes
-		columns := []boardColumnSpec{
-			{Status: model.Planned, Title: "计划", Dot: tk.TextSecondary, Tag: tagGray},
-			{Status: model.InProgress, Title: "进行中", Dot: tk.Primary, Tag: tagProcessing},
-			{Status: model.Done, Title: "已完成", Dot: tk.TextSecondary, Tag: tagGray},
-		}
+	// Row 2: Task Filter Controls + Inline Tag Pills + Create Task CTA
+	ui.Row(c.Key("board-filter-row-"+p.ID)).Padding(12, 48, 16, 48).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).
+		Transition(projectNavBodyEnterTransition(w.projectsNavDir, reduceMotion)).Children(func() {
+		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+			ui.Box(c).Width(180).Children(func() {
+				beforeQ := w.searchQuery
+				uiSearchBar(c, &w.searchQuery, searchBarProps{
+					Placeholder: "筛选",
+					ShortKey:    "mod+f",
+					Size:        sizeSmall,
+				}).Label("搜索任务")
+				if w.searchQuery != beforeQ {
+					w.applyBoardFilters()
+				}
+			})
 
-		ui.Row(c).Grow(1).Basis(0).MinWidth(0).Padding(0, 48, 36, 48).Gap(24).AlignItems(ui.Stretch).
-			AlignSelf(ui.Stretch).Children(func() {
-			for _, col := range columns {
-				w.renderBoardColumn(c.Key(string(col.Status)), tk, col)
+			ui.Box(c).Width(116).Children(func() {
+				beforeP := w.priorityFilter
+				uiSelect(c.Key("priority-filter"), &w.priorityFilter, selectProps{
+					Placeholder: "优先级",
+					Size:        sizeSmall,
+					Options:     priorityFilterOptions,
+				}).Label("按优先级筛选")
+				if w.priorityFilter != beforeP {
+					w.applyBoardFilters()
+				}
+			})
+
+			ui.Box(c).Width(116).Children(func() {
+				beforeD := w.dueDateFilter
+				uiSelect(c.Key("due-filter"), &w.dueDateFilter, selectProps{
+					Placeholder: "截止日期",
+					Size:        sizeSmall,
+					Options:     dueDateFilterOptions,
+				}).Label("按截止日期筛选")
+				if w.dueDateFilter != beforeD {
+					w.applyBoardFilters()
+				}
+			})
+
+			for _, tag := range w.allBoardTags {
+				active := slices.Contains(w.tagFilters, tag)
+				pill := ui.ButtonBase(c.Key("filter-tag-" + tag)).Height(28).PaddingX(12).Radius(40).
+					FontSize(14).AlignItems(ui.Center).Cursor(ui.CursorPointer)
+				if active {
+					pill.Background(tk.Primary).TextColor(ui.RGB(255, 255, 255)).FontWeight(500)
+				} else {
+					pill.Background(tk.FillTertiary).TextColor(tk.TextSecondary)
+				}
+				pill.Label("筛选标签 " + tag)
+				pill.Children(func() {
+					ui.Text(c, "#"+tag).SingleLine()
+				})
+				if pill.Clicked() {
+					w.ToggleTagFilter(tag)
+				}
+			}
+			if w.HasBoardFilters() {
+				if uiButton(c, "清除筛选", buttonProps{Variant: buttonText, Size: sizeSmall}).Clicked() {
+					w.ClearBoardFilters()
+				}
 			}
 		})
+
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if uiButton(c, "+ 新建任务", buttonProps{Variant: buttonDefault, Size: sizeSmall}).Clicked() {
+				w.OpenCreateTaskModal(model.Planned)
+			}
+		})
+	})
+
+	// 2. Three-Column Flat Neutral Kanban Lanes
+	columns := []boardColumnSpec{
+		{Status: model.Planned, Title: "计划", Dot: tk.TextSecondary, Tag: tagGray},
+		{Status: model.InProgress, Title: "进行中", Dot: tk.Primary, Tag: tagProcessing},
+		{Status: model.Done, Title: "已完成", Dot: tk.TextSecondary, Tag: tagGray},
+	}
+
+	ui.Row(c.Key("board-lanes-"+p.ID)).Grow(1).Basis(0).MinWidth(0).Padding(0, 48, 36, 48).Gap(24).AlignItems(ui.Stretch).
+		AlignSelf(ui.Stretch).Transition(projectNavBodyEnterTransition(w.projectsNavDir, reduceMotion)).Children(func() {
+		for _, col := range columns {
+			w.renderBoardColumn(c.Key(string(col.Status)), tk, col)
+		}
 	})
 }
 

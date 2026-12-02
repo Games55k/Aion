@@ -350,10 +350,13 @@ type Workbench struct {
 	jobDetailMorphingID     string
 
 	// Tab and navigation directional transition state (UI-thread owned).
-	navSlideDir         int
-	navOpenedByKeyboard bool
-	focusFilterDir      int
-	jobTabDir           int
+	navSlideDir            int
+	navOpenedByKeyboard    bool
+	projectsNavDir         int
+	projectsRestoreFocusID string
+	projectsFocusBoard     bool
+	focusFilterDir         int
+	jobTabDir              int
 
 	// Preview caches are owned by the UI thread; workers publish through Host.Dispatch.
 	attachmentPaths   map[string]string
@@ -1040,10 +1043,16 @@ func (w *Workbench) SelectProject(projectID string) {
 		w.tagFilters = nil
 		w.resetSelectedTaskState()
 	}
+	prevPage := w.navPage
 	w.activeModule = "projects"
 	w.lastProjectPage = NavProjectBoard
 	w.navigationVersion++
 	w.navPage = NavProjectBoard
+	w.recordNavTransition(prevPage, NavProjectBoard)
+	if prevPage == NavAllProjects || prevPage == NavArchivedProjects {
+		w.projectsFocusBoard = true
+		w.projectsRestoreFocusID = ""
+	}
 	w.reloadBoardTasks(true)
 }
 
@@ -1106,6 +1115,23 @@ func (w *Workbench) recordNavTransition(prevPage, nextPage NavPage) {
 		w.navSlideDir = -1
 	default:
 		w.navSlideDir = 0
+	}
+	if isProjectNavPage(prevPage) && isProjectNavPage(nextPage) {
+		switch {
+		case (prevPage == NavAllProjects && (nextPage == NavProjectBoard || nextPage == NavArchivedProjects)) ||
+			(prevPage == NavArchivedProjects && nextPage == NavProjectBoard):
+			w.projectsNavDir = 1
+		case prevPage == NavProjectBoard && nextPage == NavAllProjects:
+			w.projectsNavDir = -1
+			w.projectsRestoreFocusID = w.activeProjectID
+			w.projectsFocusBoard = false
+		case prevPage == NavArchivedProjects && nextPage == NavAllProjects:
+			w.projectsNavDir = -1
+		default:
+			w.projectsNavDir = 0
+		}
+	} else {
+		w.projectsNavDir = 0
 	}
 	if isJobNavPage(prevPage) && isJobNavPage(nextPage) {
 		prevJob, nextJob := jobNavTabOrder(prevPage), jobNavTabOrder(nextPage)

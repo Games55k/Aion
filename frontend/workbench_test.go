@@ -4462,6 +4462,7 @@ func TestInputPlaceholderHidesOnFocus(t *testing.T) {
 	wb.projectModalName = "占位符隐藏测试"
 	wb.SubmitProjectModal()
 	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
 
 	countInk := func(bounds ui.Rect) int {
 		img := tt.Image()

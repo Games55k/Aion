@@ -12,16 +12,22 @@ import (
 func (w *Workbench) renderProjectsView(c *ui.Context, tk *uiTokens, archived bool) {
 	list := w.activeProjects
 	title := "所有项目"
+	pageKey := "projects-page-all"
 	if archived {
 		list = w.archivedProjects
 		title = "已归档项目"
+		pageKey = "projects-page-archived"
 	}
+	reduceMotion := c.Preferences().ReduceMotion
 
-	ui.Scroll(c).Fill().Background(tk.BgLayout).Children(func() {
+	ui.Scroll(c.Key(pageKey)).Fill().Background(tk.BgLayout).Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Padding(40, 48, 56, 48).Gap(32).WidthPercent(100).MaxWidth(1120).Children(func() {
 				ui.Row(c).Gap(16).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
-					ui.Text(c, title).FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
+					titleEl := ui.Text(c.Key("projects-title-"+pageKey), title).FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
+					if !archived {
+						titleEl.Transition(projectNavSharedTransition(projectNavBackMatch{}, true, reduceMotion))
+					}
 
 					ui.Row(c).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
 						if !archived {
@@ -64,7 +70,8 @@ func (w *Workbench) renderProjectsView(c *ui.Context, tk *uiTokens, archived boo
 					return
 				}
 
-				ui.Column(c).Gap(12).AlignSelf(ui.Stretch).Children(func() {
+				ui.Column(c.Key("projects-cards-list-" + pageKey)).Gap(12).AlignSelf(ui.Stretch).
+					Transition(projectNavBodyEnterTransition(w.projectsNavDir, reduceMotion)).Children(func() {
 					for _, proj := range list {
 						w.renderProjectCard(c.Key(proj.ID), tk, proj, archived)
 					}
@@ -80,10 +87,16 @@ func (w *Workbench) renderProjectCard(c *ui.Context, tk *uiTokens, p model.Proje
 	if sum.Total > 0 {
 		pct = sum.Done * 100 / sum.Total
 	}
+	reduceMotion := c.Preferences().ReduceMotion
 
 	card := ui.Column(c).Padding(20, 24).Gap(16).Radius(20).
 		Background(tk.FillTertiary).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer).
-		Label("项目卡片 " + p.Name)
+		Focusable().Label("项目卡片 " + p.Name).
+		Transition(listRowTransition(reduceMotion))
+	if w.projectsRestoreFocusID == p.ID {
+		w.projectsRestoreFocusID = ""
+		card.Focus()
+	}
 	if card.Hovered() {
 		card.Background(tk.FillSecondary)
 	}
@@ -100,7 +113,8 @@ func (w *Workbench) renderProjectCard(c *ui.Context, tk *uiTokens, p model.Proje
 
 				ui.Column(c).Gap(4).Grow(1).MinWidth(0).Children(func() {
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, p.Name).FontSize(16).FontWeight(600).TextColor(tk.Text).SingleLine()
+						ui.Text(c.Key("proj-card-title-"+p.ID), p.Name).FontSize(16).FontWeight(600).TextColor(tk.Text).SingleLine().
+							Transition(projectNavSharedTransition(projectNavTitleMatch{ProjectID: p.ID}, true, reduceMotion))
 						if p.Archived {
 							ui.Text(c, "已归档").FontSize(14).FontWeight(500).TextColor(tk.Primary).SingleLine()
 						}
@@ -166,7 +180,7 @@ func (w *Workbench) renderProjectCard(c *ui.Context, tk *uiTokens, p model.Proje
 		})
 	})
 
-	if card.Clicked() && !actionClicked {
+	if (card.Clicked() && !actionClicked) || (card.Focused() && (card.Shortcut(0, ui.KeyEnter) || card.Shortcut(0, ui.KeySpace))) {
 		w.SelectProject(p.ID)
 	}
 }

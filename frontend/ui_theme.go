@@ -628,6 +628,54 @@ func listShiftTransition(reduceMotion bool) ui.ElementTransition {
 	}
 }
 
+type projectNavTitleMatch struct {
+	ProjectID string
+}
+
+type projectNavBackMatch struct{}
+
+func projectNavSharedTransition(match any, scaleContent, reduceMotion bool) ui.ElementTransition {
+	if reduceMotion {
+		return ui.ElementTransition{
+			Duration: reducedMotionFadeDuration,
+			Ease:     easeOut,
+			Enter:    &ui.Motion{},
+		}
+	}
+	return ui.ElementTransition{
+		Duration:     260 * time.Millisecond,
+		Ease:         softEase,
+		Position:     true,
+		Size:         scaleContent,
+		ScaleContent: scaleContent,
+		Match:        match,
+		Fly:          true,
+	}
+}
+
+var projectNavBodyEnterAnim = ui.Animation{
+	Duration: 160 * time.Millisecond,
+	Delay:    110 * time.Millisecond,
+	Ease:     softEase,
+}
+
+func projectNavBodyEnterTransition(dir int, reduceMotion bool) ui.ElementTransition {
+	if dir == 0 {
+		return ui.ElementTransition{}
+	}
+	if reduceMotion {
+		return ui.ElementTransition{
+			Duration: reducedMotionFadeDuration,
+			Ease:     easeOut,
+			Enter:    &ui.Motion{},
+		}
+	}
+	return ui.ElementTransition{
+		Animation: &projectNavBodyEnterAnim,
+		Enter:     &ui.Motion{X: float32(dir) * 16},
+	}
+}
+
 func towardSide(tr ui.ElementTransition, side motionSide) ui.ElementTransition {
 	turn := func(m *ui.Motion) *ui.Motion {
 		if m == nil {
