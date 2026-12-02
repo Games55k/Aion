@@ -502,6 +502,10 @@ var (
 		Enter:        &ui.Motion{},
 		Exit:         &ui.Motion{},
 	}
+
+	boardCardMoveDuration = 240 * time.Millisecond
+	boardCardExitDuration = 80 * time.Millisecond
+	boardCardDragPoseAnim = ui.Animation{Duration: 160 * time.Millisecond, Ease: softEase}
 )
 
 func paintElevatedSurface(p *ui.Painter, tk *uiTokens, r ui.Rect, radius float32, level uiElevation, shadowStrength float32) {

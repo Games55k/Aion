@@ -17,6 +17,25 @@ type boardColumnSpec struct {
 	Tag    tagColor
 }
 
+type taskCardMatch struct {
+	ProjectID string
+	TaskID    string
+}
+
+func boardCardTransition(projectID, taskID string) ui.ElementTransition {
+	return ui.ElementTransition{
+		Duration:     boardCardMoveDuration,
+		Ease:         ui.EaseInOut,
+		ExitDuration: boardCardExitDuration,
+		ExitEase:     exitEase,
+		Position:     true,
+		Enter:        &ui.Motion{Scale: 0.96, Y: 8},
+		Exit:         &ui.Motion{Scale: 0.96},
+		Match:        taskCardMatch{ProjectID: projectID, TaskID: taskID},
+		Fly:          true,
+	}
+}
+
 var (
 	taskStatusOptions = []selectOption{
 		{Value: string(model.Planned), Label: "计划"},
@@ -281,10 +300,10 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 		})
 
 		// Column Task Cards List
-		scrollBox := ui.Scroll(c).Grow(1).Basis(0).AlignSelf(ui.Stretch)
+		scrollBox := ui.Scroll(c.Key("col-scroll-" + w.activeProjectID + "-" + string(col.Status))).Grow(1).Basis(0).AlignSelf(ui.Stretch)
 		cardEls := make([]ui.Element, len(tasks))
 		scrollBox.Children(func() {
-			ui.Column(c).Padding(8, 0, 8, 0).Gap(16).AlignSelf(ui.Stretch).Children(func() {
+			ui.Column(c.Key("col-cards-"+w.activeProjectID+"-"+string(col.Status))).Padding(8, 0, 8, 0).Gap(16).AlignSelf(ui.Stretch).Children(func() {
 				for idx, task := range tasks {
 					cardEls[idx] = w.renderTaskCard(c.Key(task.ID), tk, task, idx, len(tasks))
 				}
@@ -357,15 +376,21 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 	card := ui.Column(c).Padding(20).Gap(12).Radius(16).
 		Background(tk.BgElevated).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer).
 		Label("任务卡片 " + t.Title).
-		Drag(DragTaskPayload{TaskID: t.ID, FromStatus: t.Status})
+		Drag(DragTaskPayload{TaskID: t.ID, FromStatus: t.Status}).
+		Transition(boardCardTransition(t.ProjectID, t.ID))
 
 	if selected {
 		card.InsetShadow(0, 0, 0, 2, tk.Primary)
 	}
+	dragPose := ui.Pose{}
+	if card.Dragging() {
+		dragPose.Scale = 0.82
+	}
+	card.AnimatePose(dragPose, boardCardDragPoseAnim)
 	if !c.Preferences().ReduceMotion && w.taskDetailMorphingID == t.ID {
 		card.Opacity(0)
 	} else if card.Dragging() {
-		card.Opacity(0.35)
+		card.Opacity(0.55)
 	}
 	if !w.detailModalOpen() && w.taskDetailRestoreFocusID == t.ID {
 		card.Focus(ui.FocusOptions{PreventScroll: true})
