@@ -11,6 +11,7 @@ import {
 } from '../lib/release.js';
 import { onRequestGet as handleApiLatest } from '../functions/api/latest.js';
 import { onRequestGet as handleDownload } from '../functions/download/[platform].js';
+import worker from '../worker.js';
 
 function createMemoryCache() {
   const store = new Map();
@@ -197,6 +198,59 @@ test('Pages Functions return expected JSON and 302 redirects with safe fallbacks
     assert.equal(fallbackDownload.status, 302);
     assert.equal(fallbackDownload.headers.get('Location'), FALLBACK_RELEASES_URL);
     assert.equal(fallbackDownload.headers.get('Cache-Control'), 'no-store');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Cloudflare Worker entrypoint routes /api/latest, /download/* (GET/HEAD), and static assets', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify(SAMPLE_GITHUB_RELEASE), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+
+    let assetCalls = 0;
+    const env = {
+      ASSETS: {
+        async fetch(req) {
+          assetCalls += 1;
+          return new Response(`asset:${new URL(req.url).pathname}`, { status: 200 });
+        }
+      }
+    };
+
+    const apiResp = await worker.fetch(new Request('https://aion.sleepwf.dev/api/latest'), env);
+    assert.equal(apiResp.status, 200);
+    assert.equal((await apiResp.json()).version, 'v0.2.1');
+
+    const headApi = await worker.fetch(new Request('https://aion.sleepwf.dev/api/latest', { method: 'HEAD' }), env);
+    assert.equal(headApi.status, 200);
+    assert.equal(await headApi.text(), '');
+
+    const macHead = await worker.fetch(new Request('https://aion.sleepwf.dev/download/macos', { method: 'HEAD' }), env);
+    assert.equal(macHead.status, 302);
+    assert.equal(
+      macHead.headers.get('Location'),
+      'https://github.com/Games55k/Aion/releases/download/v0.2.1/aion-0.2.1.dmg'
+    );
+
+    const winGet = await worker.fetch(new Request('https://aion.sleepwf.dev/download/windows'), env);
+    assert.equal(winGet.status, 302);
+    assert.equal(
+      winGet.headers.get('Location'),
+      'https://github.com/Games55k/Aion/releases/download/v0.2.1/aion-setup-0.2.1-amd64.exe'
+    );
+
+    const nestedInvalid = await worker.fetch(new Request('https://aion.sleepwf.dev/download/macos/extra'), env);
+    assert.equal(nestedInvalid.status, 404);
+
+    const staticResp = await worker.fetch(new Request('https://aion.sleepwf.dev/'), env);
+    assert.equal(staticResp.status, 200);
+    assert.equal(await staticResp.text(), 'asset:/');
+    assert.equal(assetCalls, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }
