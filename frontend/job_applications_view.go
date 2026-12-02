@@ -89,10 +89,13 @@ func (w *Workbench) renderJobApplicationsView(c *ui.Context, tk *uiTokens) {
 				})
 				applyElasticPill(c, tabTrack, tabPillState, activeJobTabKey, activeJobTabRect, tabPillSpec)
 
-				ui.Row(c).Gap(16).AlignItems(ui.Center).Shrink(0).Children(func() {
+				rightBar := ui.Row(c.Key("job-topbar-metrics")).Gap(16).AlignItems(ui.Center).Shrink(0)
+				rightBar.Children(func() {
 					if w.jobStats.Total > 0 {
-						pct := float64(w.jobStats.Offered) * 100 / float64(w.jobStats.Total)
-						ui.Text(c, fmt.Sprintf("%.1f%% Offer", pct)).Font("monospace").FontSize(14).FontWeight(600).TextColor(tk.Primary).SingleLine()
+						pct := float32(w.jobStats.Offered) * 100 / float32(w.jobStats.Total)
+						shownPct, fadePct := animateMetricValue(c, rightBar, "offer-pct", pct)
+						ui.Text(c, fmt.Sprintf("%.1f%% Offer", shownPct)).Font("monospace").FontFeatures("tnum").
+							FontSize(14).FontWeight(600).TextColor(tk.Primary).Opacity(fadePct).SingleLine()
 					}
 					createBtn := uiButton(c, "新增投递", buttonProps{Variant: buttonPrimary})
 					createBtn.Label("新增投递")

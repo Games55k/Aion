@@ -209,6 +209,7 @@ type segmentedProps struct {
 
 type elasticPillSpec struct {
 	Background   ui.Color
+	Border       ui.Color
 	Radius       float32
 	Shadow       bool
 	FromKeyboard bool
@@ -245,6 +246,9 @@ func directionalTabContentTransition(dir int, offset float32, fromKeyboard bool)
 func renderStaticFallbackPill(c *ui.Context, spec elasticPillSpec) {
 	ind := ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
 		Radius(spec.Radius).Background(spec.Background).ZIndex(-1)
+	if spec.Border.A > 0 {
+		ind.Border(1, spec.Border)
+	}
 	if spec.Shadow {
 		ind.Shadow(0, 2, 8, 0, ui.RGBA(24, 24, 24, 0.08))
 	}
@@ -390,6 +394,8 @@ func paintElasticPill(track ui.Element, left, top, w, h, scaleY, fade float32, s
 	}
 	baseAlpha := float32(spec.Background.A) / 255
 	bg := spec.Background.Alpha(baseAlpha * fade)
+	borderAlpha := float32(spec.Border.A) / 255
+	border := spec.Border.Alpha(borderAlpha * fade)
 	track.Draw(func(p *ui.Painter, tr ui.Rect) {
 		drawH := max(h*scaleY, 1)
 		drawY := tr.Y + top + (h-drawH)/2
@@ -399,7 +405,41 @@ func paintElasticPill(track ui.Element, left, top, w, h, scaleY, fade float32, s
 			p.Shadow(r, rad, 0, 2, 8, 0, ui.RGBA(24, 24, 24, 0.08*fade))
 		}
 		p.Fill(r, bg, rad)
+		if spec.Border.A > 0 {
+			p.Stroke(r, border, rad, 1)
+		}
 	})
+}
+
+type metricAnimState struct {
+	initialized bool
+	lastTarget  float32
+}
+
+var metricValueAnim = ui.Animation{Duration: 240 * time.Millisecond, Ease: softEase}
+
+func animateMetricValue(c *ui.Context, host ui.Element, key string, target float32) (shown, fade float32) {
+	st := ui.Local(host, "metric-"+key, func() metricAnimState { return metricAnimState{} })
+	if !st.initialized || c.Instant() {
+		st.initialized = true
+		st.lastTarget = target
+		host.Jump("mval-"+key, target)
+		host.Jump("mfade-"+key, 1)
+		return target, 1
+	}
+	if math.Abs(float64(target-st.lastTarget)) > 1e-4 {
+		st.lastTarget = target
+		if c.Preferences().ReduceMotion {
+			host.Jump("mfade-"+key, 0.6)
+		}
+	}
+	shown = host.AnimateTo("mval-"+key, target, metricValueAnim)
+	fade = host.AnimateTo("mfade-"+key, 1, ui.Animation{
+		Duration:  reducedMotionFadeDuration,
+		Ease:      easeOut,
+		NonMotion: true,
+	})
+	return shown, fade
 }
 
 var segmentPress = ui.Animation{Duration: 120 * time.Millisecond, Ease: easeOut}

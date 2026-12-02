@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"math"
 	"strconv"
 	"time"
 
@@ -244,7 +245,9 @@ type progressProps struct {
 	Format   func(percent float32) string
 }
 
-var progressMove = ui.Animation{Duration: 300 * time.Millisecond, Ease: cssEase}
+var progressMove = ui.Animation{Duration: 260 * time.Millisecond, Ease: softEase}
+
+type progressInitState struct{ initialized bool }
 
 func uiProgress(c *ui.Context, percent float32, p progressProps) ui.Element {
 	tk := tokensOf(c)
@@ -252,12 +255,19 @@ func uiProgress(c *ui.Context, percent float32, p progressProps) ui.Element {
 	const thick = float32(2)
 
 	root := ui.Column(c).Gap(6).FillWidth().Role(ui.RoleProgress).Range(0, 100, float64(pct))
-	shown := root.AnimateTo("pct", pct, progressMove) / 100
+	st := ui.Local(root, "prog-init", func() progressInitState { return progressInitState{} })
+	if !st.initialized || c.Instant() {
+		st.initialized = true
+		root.Jump("pct", pct)
+	}
+	shownPct := root.AnimateTo("pct", pct, progressMove)
+	shown := clampUnit(shownPct / 100)
 	root.Children(func() {
 		if p.ShowInfo {
-			text := strconv.FormatFloat(float64(pct), 'f', -1, 32) + "%"
+			rounded := float32(math.Round(float64(shownPct)))
+			text := strconv.Itoa(int(rounded)) + "%"
 			if p.Format != nil {
-				text = p.Format(pct)
+				text = p.Format(rounded)
 			}
 			ui.Row(c).Justify(ui.End).FontSize(12).Font("monospace").TextColor(tk.Text).Children(func() {
 				ui.Text(c, text).SingleLine().FontFeatures("tnum")
@@ -265,7 +275,8 @@ func uiProgress(c *ui.Context, percent float32, p progressProps) ui.Element {
 		}
 		track := ui.Box(c).FillWidth().Height(thick).Radius(thick / 2).Clip().Background(tk.FillTertiary)
 		track.Children(func() {
-			ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).WidthPercent(100 * shown).Radius(thick / 2).Background(tk.Primary)
+			ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Radius(thick/2).Background(tk.Primary).
+				TransformOrigin(0, 0.5).Scale(shown, 1)
 		})
 	})
 	return root

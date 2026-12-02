@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -289,11 +290,14 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 						// Section Header: Title + Completion Metric (aligned with row padding)
 						ui.Row(c).PaddingX(16).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
 							ui.Text(c, "今天").FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
-							ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, fmt.Sprintf("%d / %d", doneTasks, totalTasks)).
-									Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
-								ui.Text(c, fmt.Sprintf("%d%%", pct)).
-									Font("monospace").FontSize(16).FontWeight(600).TextColor(tk.Primary).SingleLine()
+							metricRow := ui.Row(c.Key("focus-today-metrics")).Gap(16).AlignItems(ui.Center)
+							shownDone, fadeDone := animateMetricValue(c, metricRow, "done", float32(doneTasks))
+							shownPct, fadePct := animateMetricValue(c, metricRow, "pct", float32(pct))
+							metricRow.Children(func() {
+								ui.Text(c, fmt.Sprintf("%d / %d", int(math.Round(float64(shownDone))), totalTasks)).
+									Font("monospace").FontFeatures("tnum").FontSize(14).TextColor(tk.TextSecondary).Opacity(fadeDone).SingleLine()
+								ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(float64(shownPct))))).
+									Font("monospace").FontFeatures("tnum").FontSize(16).FontWeight(600).TextColor(tk.Primary).Opacity(fadePct).SingleLine()
 							})
 						})
 

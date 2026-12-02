@@ -620,6 +620,12 @@ func (w *Workbench) renderJobWorkflowSection(c *ui.Context, tk *uiTokens, app mo
 	})
 }
 
+var stepperColorTransition = ui.ElementTransition{
+	Duration: 180 * time.Millisecond,
+	Ease:     softEase,
+	Colors:   true,
+}
+
 func (w *Workbench) renderJobStageStepper(c *ui.Context, tk *uiTokens, app model.JobApplication) {
 	stages := model.AllJobStages()
 	currentIdx := -1
@@ -629,27 +635,48 @@ func (w *Workbench) renderJobStageStepper(c *ui.Context, tk *uiTokens, app model
 			break
 		}
 	}
-	ui.Row(c).Gap(4).Wrap().AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
+
+	pillBg, pillBorder := tk.Primary, tk.Primary
+	switch {
+	case app.Lifecycle == model.JobLifecycleClosed && app.Outcome == model.JobOutcomeRejected:
+		pillBg, pillBorder = tk.ErrorBg, tk.Error
+	case app.Stage == model.JobStageOffer || app.Outcome == model.JobOutcomeOfferAccepted:
+		pillBg, pillBorder = tk.SuccessBg, tk.Success
+	}
+
+	track := ui.Row(c.Key("job-stepper-" + app.ID)).Gap(4).Wrap().AlignItems(ui.Center).AlignSelf(ui.Stretch)
+	pillState := ui.Local(track, "elastic-pill", func() elasticPillState { return elasticPillState{} })
+	pillSpec := elasticPillSpec{
+		Background: pillBg,
+		Border:     pillBorder,
+		Radius:     tk.BorderRadiusSM,
+	}
+	useStaticPill := !pillState.initialized || c.Instant()
+	var activeRect ui.Rect
+	activeKey := ""
+
+	track.Children(func() {
 		for i, st := range stages {
 			isCurrent := i == currentIdx
 			isPast := currentIdx >= 0 && i < currentIdx
 			node := ui.ButtonBase(c.Key("stepper-"+string(st))).Padding(5, 10).Radius(tk.BorderRadiusSM).
 				Gap(5).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+				Transition(stepperColorTransition).
 				Label("推进阶段至 " + st.Label())
 
 			fg := tk.TextTertiary
 			fontWeight := 400
 			switch {
 			case isCurrent && app.Lifecycle == model.JobLifecycleClosed && app.Outcome == model.JobOutcomeRejected:
-				node.Background(tk.ErrorBg).Border(1, tk.Error)
+				node.Border(1, ui.Transparent)
 				fg = tk.Error
 				fontWeight = 600
 			case isCurrent && (st == model.JobStageOffer || app.Outcome == model.JobOutcomeOfferAccepted):
-				node.Background(tk.SuccessBg).Border(1, tk.Success)
+				node.Border(1, ui.Transparent)
 				fg = tk.Success
 				fontWeight = 600
 			case isCurrent:
-				node.Background(tk.Primary).Border(1, tk.Primary)
+				node.Border(1, ui.Transparent)
 				fg = tk.BgContainer
 				fontWeight = 600
 			case isPast:
@@ -669,12 +696,20 @@ func (w *Workbench) renderJobStageStepper(c *ui.Context, tk *uiTokens, app model
 				}
 			}
 
+			node.TextColor(fg)
 			node.Children(func() {
-				if isPast {
-					ui.Icon(c, iconCheck()).FontSize(11).TextColor(fg)
+				if isCurrent && useStaticPill {
+					renderStaticFallbackPill(c, pillSpec)
 				}
-				ui.Text(c, st.Label()).FontSize(12).FontWeight(fontWeight).TextColor(fg).SingleLine()
+				if isPast {
+					ui.Icon(c, iconCheck()).FontSize(11)
+				}
+				ui.Text(c, st.Label()).FontSize(12).FontWeight(fontWeight).SingleLine()
 			})
+			if isCurrent {
+				activeKey = string(st)
+				activeRect = node.Bounds()
+			}
 			if node.Clicked() && !isCurrent {
 				w.ChangeJobStage(app.ID, st)
 			}
@@ -684,10 +719,12 @@ func (w *Workbench) renderJobStageStepper(c *ui.Context, tk *uiTokens, app model
 				if isPast {
 					lineColor = tk.Primary.Alpha(0.45)
 				}
-				ui.Box(c.Key("step-conn-" + string(st))).Width(8).Height(2).Shrink(0).Background(lineColor)
+				ui.Box(c.Key("step-conn-" + string(st))).Width(8).Height(2).Shrink(0).
+					Background(lineColor).Transition(stepperColorTransition)
 			}
 		}
 	})
+	applyElasticPill(c, track, pillState, activeKey, activeRect, pillSpec)
 }
 
 func (w *Workbench) renderJobMetadataSection(c *ui.Context, tk *uiTokens) {
