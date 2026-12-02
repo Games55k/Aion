@@ -4,7 +4,7 @@
 
 ## Risk
 
-- [ ] **Low** — UI styling/layout, icons, `cmd/promo/`, docs, `README.md`, `CHANGELOG.md`
+- [ ] **Low** — UI styling/layout, icons, docs, `README.md`, `CHANGELOG.md`
 - [ ] **Medium** — `backend/projects/`, `backend/jobapplications/`, `frontend/*_save.go`, `frontend/record_write.go`, `frontend/workbench_load.go`, `frontend/external_sync.go`, `frontend/job_favicon.go`, `cli/`, `main.go`
 - [ ] **High** — `backend/store/`, `backend/backup/`, `backend/attachments/`, `updater_controller.go`, `mygo.json`, `ipc/`, `mcp/`, `.github/workflows/`
 

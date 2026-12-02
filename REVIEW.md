@@ -9,7 +9,6 @@ Review only the changed code and its direct behavioral impact.
 Ignore unless explicitly modified as functional logic:
 - `assets/`
 - `build/`
-- `cmd/promo/`
 - `go.sum`
 
 ## Risk Tiers (Set by Change, Not Author)

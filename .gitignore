@@ -15,5 +15,3 @@ coverage.out
 *.keychain
 *.keychain-db
 mygo.json.bak
-*.mp4
-*.mov

@@ -10,7 +10,6 @@ Aion 使用 [MyGo](https://github.com/egoist/mygo) 直接构建 macOS / Windows 
 |---|---|
 | `go run .` | 在本地启动 Aion 原生桌面端 |
 | `go run . -data-dir /tmp/aion-dev` | 使用独立测试数据目录启动（不影响正式数据） |
-| `go run ./cmd/promo` | 基于 MyGo Render 插件在 GPU 上渲染 1080p 60fps 项目介绍视频（`aion-promo.mp4`，支持 `-preview` 窗口预览与 `-stills` 关键帧导出） |
 | `go run . mcp [-data-dir <路径>]` | 启动本地 stdio MCP Server（桌面端在线时经本地 Socket 实时联动，离线时按次直连） |
 | `go run . summary [-json]` | 通过本地 CLI 查看工作区总览（还支持 `project` / `task` / `job` / `trash` 子命令，可用 `go run . help` 查看） |
 | `go tool mygo dev` | 开发模式运行 |
@@ -111,7 +110,6 @@ Aion/
 ├── ipc/                                    # 本地 IPC Socket 服务端、按次降级路由、局部更新处理与跨平台路径校验
 ├── mcp/                                    # 标准 stdio JSON-RPC 2.0 MCP Server（仅含安全读写与软删除工具集）
 ├── cli/                                    # 复用本地 IPC 路由的轻量 CLI（summary / project / task / job / trash）
-├── cmd/promo/                              # 基于 MyGo Render 插件的 1080p 60fps 项目介绍视频生成器
 ├── frontend/                               # 原生界面层：工作台、顶栏导航、今天总览、命令面板、看板、求职、回收站、设置、异步保存与无头 UI 测试
 ├── backend/                                # 后端总入口、模块注册、全局回收站分发、设置与自动备份调度
 │   ├── model/                              # 领域模型（项目/任务、求职投递与事件）、状态枚举与哨兵错误定义
