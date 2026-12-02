@@ -295,6 +295,8 @@ func (w *Workbench) SelectJobApplication(appID string) {
 
 func (w *Workbench) selectLoadedJob(app model.JobApplication, events []model.JobApplicationEvent) {
 	w.jobDetailOpen = true
+	w.jobDetailFocusFirst = true
+	w.jobDetailRestoreFocusID = ""
 	w.jobLastSavedAt = time.Time{}
 	w.detailJobEvents = events
 	w.jobNoteInput = ""
@@ -317,8 +319,12 @@ func (w *Workbench) CloseJobDetail() {
 	if !w.afterPendingSave(func() { w.CloseJobDetail() }) {
 		return
 	}
+	prevID := w.selectedJobID
 	w.navigationVersion++
 	w.resetSelectedJobState()
+	if prevID != "" && isJobNavPage(w.navPage) {
+		w.jobDetailRestoreFocusID = prevID
+	}
 }
 
 // ChangeJobStage updates the application's stage atomically with retry deduplication and without clobbering unsaved draft text.

@@ -331,23 +331,38 @@ func (w *Workbench) renderJobTableRow(c *ui.Context, tk *uiTokens, app model.Job
 	if row.Hovered() {
 		row.Background(tk.FillTertiary)
 	}
+	if !c.Preferences().ReduceMotion && w.jobDetailMorphingID == app.ID {
+		row.Opacity(0)
+	}
+	var titleEl ui.Element
 	row.Children(func() {
 		// 1. Company (favicon / company-initial avatar + name + channel; clickable to open detail modal)
 		compBtn := ui.ButtonBase(c.Key("open-comp-" + app.ID)).Width(jobColCompanyWidth).Shrink(0).
 			Justify(ui.Start).AlignItems(ui.Center).Cursor(ui.CursorPointer).
 			Label("查看详情 " + app.CompanyName + " " + app.PositionName)
+		if !w.jobDetailModalOpen() && w.jobDetailRestoreFocusID == app.ID {
+			compBtn.Focus(ui.FocusOptions{PreventScroll: true})
+			w.jobDetailRestoreFocusID = ""
+		}
 		compBtn.Children(func() {
 			ui.Row(c).MinWidth(0).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
 				w.renderJobAvatar(c, tk, app, 32)
 				ui.Column(c).MinWidth(0).Grow(1).AlignItems(ui.Start).Gap(4).Children(func() {
-					ui.Text(c, app.CompanyName).FontSize(14).FontWeight(600).TextColor(tk.Text).SingleLine()
+					titleEl = ui.Text(c, app.CompanyName).FontSize(14).FontWeight(600).TextColor(tk.Text).SingleLine()
 					if app.Channel != "" {
 						ui.Text(c, app.Channel).FontSize(12).TextColor(tk.TextSecondary).SingleLine()
 					}
 				})
 			})
 		})
-		if compBtn.Clicked() {
+		if !w.jobDetailModalOpen() && (compBtn.Shortcut(0, ui.KeyEnter) || compBtn.Shortcut(0, ui.KeySpace)) {
+			w.pendingJobOrigin = nil
+			w.pendingJobOriginID = ""
+			w.SelectJobApplicationFromKeyboard(app.ID)
+		} else if compBtn.Clicked() {
+			w.pendingJobOrigin = nil
+			w.pendingJobOriginID = ""
+			w.jobDetailOpenByKeyboard = false
 			w.SelectJobApplication(app.ID)
 		}
 
@@ -363,7 +378,14 @@ func (w *Workbench) renderJobTableRow(c *ui.Context, tk *uiTokens, app model.Job
 				}
 			})
 		})
-		if posBtn.Clicked() {
+		if !w.jobDetailModalOpen() && (posBtn.Shortcut(0, ui.KeyEnter) || posBtn.Shortcut(0, ui.KeySpace)) {
+			w.pendingJobOrigin = nil
+			w.pendingJobOriginID = ""
+			w.SelectJobApplicationFromKeyboard(app.ID)
+		} else if posBtn.Clicked() {
+			w.pendingJobOrigin = nil
+			w.pendingJobOriginID = ""
+			w.jobDetailOpenByKeyboard = false
 			w.SelectJobApplication(app.ID)
 		}
 
@@ -471,6 +493,15 @@ func (w *Workbench) renderJobTableRow(c *ui.Context, tk *uiTokens, app model.Job
 			}
 		})
 	})
+	if rowRect := row.Bounds(); rowRect.W > 0 && rowRect.H > 0 {
+		w.recordJobRowAnchor(app.ID, jobRowAnchor{
+			RowRect:       rowRect,
+			TitleRect:     titleEl.Bounds(),
+			TitleFontSize: 14,
+			Radius:        16,
+			Page:          NavJobAll,
+		})
+	}
 }
 
 func (w *Workbench) renderJobPaginationBar(c *ui.Context, tk *uiTokens) {

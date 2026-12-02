@@ -2,6 +2,7 @@ package frontend
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,106 +11,519 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type jobDetailMotionSnapshot struct {
+	AppID        string
+	Title        string
+	StageLabel   string
+	AppliedDate  string
+	Channel      string
+	Origin       jobRowAnchor
+	HasOrigin    bool
+	FromKeyboard bool
+}
+
+type jobDetailAnimState struct {
+	initialized      bool
+	activeID         string
+	shown            bool
+	closing          bool
+	measured         bool
+	measuredViewport ui.Rect
+	progress         float32
+	fade             float32
+	panelRect        ui.Rect
+	titleRect        ui.Rect
+	snapshot         jobDetailMotionSnapshot
+}
+
+func (w *Workbench) buildJobDetailSnapshot(app model.JobApplication, origin jobRowAnchor, hasOrigin, fromKeyboard bool) jobDetailMotionSnapshot {
+	snap := jobDetailMotionSnapshot{
+		AppID:        app.ID,
+		Origin:       origin,
+		HasOrigin:    hasOrigin,
+		FromKeyboard: fromKeyboard,
+	}
+	w.refreshJobDetailSnapshot(&snap, app)
+	return snap
+}
+
+func (w *Workbench) refreshJobDetailSnapshot(snap *jobDetailMotionSnapshot, app model.JobApplication) {
+	company := strings.TrimSpace(w.editJobCompany)
+	if company == "" {
+		company = app.CompanyName
+	}
+	position := strings.TrimSpace(w.editJobPosition)
+	if position == "" {
+		position = app.PositionName
+	}
+	snap.Title = fmt.Sprintf("%s · %s", company, position)
+	snap.StageLabel = app.Stage.Label()
+	snap.AppliedDate = app.AppliedDate
+	snap.Channel = app.Channel
+}
+
+func (w *Workbench) consumeJobOpenOrigin(appID string) (jobRowAnchor, bool) {
+	if w.pendingJobOrigin != nil && w.pendingJobOriginID == appID {
+		a := *w.pendingJobOrigin
+		w.pendingJobOrigin = nil
+		w.pendingJobOriginID = ""
+		if a.RowRect.W > 0 && a.RowRect.H > 0 {
+			return a, true
+		}
+	}
+	w.pendingJobOrigin = nil
+	w.pendingJobOriginID = ""
+	return w.jobRowAnchorFor(appID, NavJobAll)
+}
+
+func resolveJobDetailOrigin(snap jobDetailMotionSnapshot, toRect, viewport ui.Rect) (fromRect ui.Rect, fromRadius float32, hasRowOrigin bool) {
+	if snap.HasOrigin && rectIntersects(snap.Origin.RowRect, viewport) {
+		r := clampRectToViewport(snap.Origin.RowRect, viewport)
+		rad := snap.Origin.Radius
+		if rad <= 0 {
+			rad = 16
+		}
+		return r, rad, true
+	}
+	// Fallback for command-palette opens or scrolled-out rows: subtle near-panel origin.
+	w := max(toRect.W*0.94, 1)
+	h := max(toRect.H*0.94, 1)
+	x := toRect.X + (toRect.W-w)/2
+	y := toRect.Y + (toRect.H-h)/2 + 16
+	return ui.Rect{X: x, Y: y, W: w, H: h}, 20, false
+}
+
 func (w *Workbench) renderJobDetailModal(c *ui.Context, tk *uiTokens) {
-	if !w.jobDetailModalOpen() {
+	host := ui.Box(c.Key("job-detail-motion-host")).Absolute().Size(0, 0)
+	st := ui.Local(host, "anim", func() jobDetailAnimState { return jobDetailAnimState{} })
+
+	open := w.jobDetailModalOpen()
+	reduceMotion := c.Preferences().ReduceMotion
+	instant := c.Instant()
+	firstMount := !st.initialized
+	st.initialized = true
+
+	if open {
+		app := *w.detailJob
+		if !st.shown {
+			origin, hasOrigin := w.consumeJobOpenOrigin(app.ID)
+			st.snapshot = w.buildJobDetailSnapshot(app, origin, hasOrigin, w.jobDetailOpenByKeyboard)
+			w.jobDetailOpenByKeyboard = false
+			st.activeID = app.ID
+			st.shown = true
+			st.closing = false
+			if firstMount {
+				st.measured = true
+				host.Jump("job-progress", 1)
+				host.Jump("job-fade", 1)
+			} else {
+				st.measured = instant || reduceMotion
+				host.Jump("job-progress", 0)
+				host.Jump("job-fade", 0)
+			}
+		} else if st.activeID != app.ID {
+			origin, hasOrigin := w.consumeJobOpenOrigin(app.ID)
+			st.snapshot = w.buildJobDetailSnapshot(app, origin, hasOrigin, w.jobDetailOpenByKeyboard)
+			w.jobDetailOpenByKeyboard = false
+			st.activeID = app.ID
+			st.closing = false
+			st.measured = instant || reduceMotion || (st.panelRect.W > 0 && st.panelRect.H > 0 && st.measuredViewport == w.windowBounds)
+			host.Jump("job-progress", 0)
+			if reduceMotion {
+				host.Jump("job-fade", 0)
+			}
+		} else {
+			if st.closing {
+				st.closing = false
+			}
+			w.refreshJobDetailSnapshot(&st.snapshot, app)
+			if liveOrigin, ok := w.jobRowAnchorFor(app.ID, NavJobAll); ok {
+				st.snapshot.Origin = liveOrigin
+				st.snapshot.HasOrigin = true
+			}
+		}
+	} else {
+		if !st.shown {
+			w.jobDetailMorphingID = ""
+			return
+		}
+		if !st.closing {
+			st.closing = true
+			stillVisible := isJobNavPage(w.navPage) && slices.ContainsFunc(w.filteredJobApps, func(a model.JobApplication) bool {
+				return a.ID == st.activeID
+			})
+			if stillVisible {
+				if liveOrigin, ok := w.jobRowAnchorFor(st.activeID, NavJobAll); ok {
+					st.snapshot.Origin = liveOrigin
+					st.snapshot.HasOrigin = true
+				}
+			} else {
+				st.snapshot.HasOrigin = false
+			}
+		}
+	}
+
+	measuring := !st.closing && !st.measured && !instant && !reduceMotion
+
+	target := float32(1)
+	progressDur := taskDetailOpenDuration
+	if st.snapshot.FromKeyboard {
+		progressDur = taskDetailKeyboardOpenDuration
+	}
+	if st.closing {
+		target = 0
+		progressDur = taskDetailCloseDuration
+	}
+
+	var progress, fade float32
+	if measuring {
+		progress = host.Jump("job-progress", 0)
+		fade = host.Jump("job-fade", 0)
+	} else {
+		progress = host.AnimateTo("job-progress", target, ui.Animation{
+			Duration: progressDur,
+			Ease:     softEase,
+		})
+		fadeDur := reducedMotionFadeDuration
+		fadeEase := easeOut
+		if !reduceMotion {
+			fadeDur = progressDur
+			fadeEase = softEase
+		}
+		fade = host.AnimateTo("job-fade", target, ui.Animation{
+			Duration:  fadeDur,
+			Ease:      fadeEase,
+			NonMotion: true,
+		})
+	}
+	st.progress = progress
+	st.fade = fade
+
+	if st.closing {
+		done := (!reduceMotion && progress <= 0.001) || (reduceMotion && fade <= 0.001)
+		if done {
+			*st = jobDetailAnimState{initialized: true}
+			w.jobDetailMorphingID = ""
+			c.Invalidate()
+			return
+		}
+	}
+
+	animating := !reduceMotion && !instant && !measuring && ((st.closing && progress > 0.001) || (!st.closing && progress < 0.999))
+	if animating && st.snapshot.HasOrigin && rectIntersects(st.snapshot.Origin.RowRect, w.windowBounds) {
+		w.jobDetailMorphingID = st.activeID
+	} else {
+		w.jobDetailMorphingID = ""
+	}
+
+	if st.closing {
+		w.renderClosingJobDetailOverlay(c, tk, st, progress, fade, reduceMotion)
 		return
 	}
+
 	app := *w.detailJob
 	var panelDismissed bool
-	open := true
+	dialogOpen := true
 
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Padding(16).Background(ui.RGBA(24, 24, 24, 0.24))
+	ui.DialogBase(c.Key("job-detail-dialog"), &dialogOpen, func(backdrop, panel ui.Element) {
+		dimAlpha := progress
+		if reduceMotion {
+			dimAlpha = fade
+		}
+		if measuring {
+			dimAlpha = 0
+		}
+		backdrop.Padding(16).Background(ui.RGBA(24, 24, 24, 0.24*dimAlpha))
 		panel.Width(960).MaxWidthPercent(100).MaxHeightPercent(100).Radius(24).Clip().
-			Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize).
+			TextColor(tk.Text).FontSize(tk.FontSize).
 			Label("投递详情弹窗")
-		tk.Elevate(panel, boxShadow)
+
+		if !animating {
+			if b := panel.Bounds(); b.W > 0 && b.H > 0 {
+				st.panelRect = b
+				st.measuredViewport = w.windowBounds
+				if measuring {
+					st.measured = true
+					c.Invalidate()
+				}
+			} else if measuring {
+				c.Invalidate()
+			}
+		}
+
+		toRect := st.panelRect
+		if toRect.W <= 0 || toRect.H <= 0 {
+			vp := w.windowBounds
+			if vp.W <= 0 || vp.H <= 0 {
+				vp = ui.Rect{W: 1320, H: 840}
+			}
+			pw := min(float32(960), max(vp.W-32, 1))
+			ph := min(float32(720), max(vp.H-32, 1))
+			toRect = ui.Rect{X: vp.X + (vp.W-pw)/2, Y: vp.Y + (vp.H-ph)/2, W: pw, H: ph}
+		}
+
+		fromRect, fromRadius, hasRowOrigin := resolveJobDetailOrigin(st.snapshot, toRect, w.windowBounds)
+		curRect := lerpRect(fromRect, toRect, progress)
+		curRadius := lerpFloat(fromRadius, 24, progress)
+		sx := max(curRect.W/max(toRect.W, 1), 0.01)
+		sy := max(curRect.H/max(toRect.H, 1), 0.01)
+		dx := curRect.X - toRect.X
+		dy := curRect.Y - toRect.Y
+
+		rowMetaAlpha := clampUnit(1 - progress/0.30)
+		bodyAlpha := clampUnit((progress - 0.55) / 0.40)
+
+		switch {
+		case measuring:
+			panel.Background(tk.BgElevated).Opacity(0)
+		case reduceMotion:
+			panel.Background(tk.BgElevated).Opacity(fade)
+			tk.Elevate(panel, boxShadow)
+		case animating:
+			panel.Background(ui.Transparent).
+				TransformOrigin(0, 0).Scale(sx, sy).Translate(dx, dy).Radius(curRadius)
+			shellRect, shellRadius, shellStrength := curRect, curRadius, progress
+			backdrop.Draw(func(p *ui.Painter, _ ui.Rect) {
+				paintElevatedSurface(p, tk, shellRect, shellRadius, boxShadow, shellStrength)
+			})
+		default:
+			panel.Background(tk.BgElevated)
+			tk.Elevate(panel, boxShadow)
+		}
 
 		if panel.Dismissed() {
 			panelDismissed = true
 		}
 
-		ui.Column(c).FillWidth().MaxHeightPercent(100).Children(func() {
-			// Modal Header Bar (18px bold, zero border noise)
-			ui.Row(c).Padding(16, 24, 12, 24).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).
-				AlignSelf(ui.Stretch).Children(func() {
-				ui.Row(c).Grow(1).MinWidth(0).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Box(c).MinWidth(0).Shrink(1).Children(func() {
-						ui.Text(c, fmt.Sprintf("%s · %s", app.CompanyName, app.PositionName)).
-							FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
-					})
-					ui.Box(c).Shrink(0).Children(func() {
-						w.renderJobSaveStatusBadge(c)
-					})
-				})
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-					delBtn := uiButton(c, "移入回收站", buttonProps{
-						Variant: buttonDefault,
-						Size:    sizeSmall,
-						Danger:  true,
-					})
-					if delBtn.Clicked() {
-						w.DeleteJobApplication(app.ID)
-					}
-					if uiActionIcon(c, iconX(), actionIconProps{
-						Title: "关闭投递详情",
-					}).Clicked() {
-						w.CloseJobDetail()
-					}
-				})
-			})
-
-			// Validation / Persistence Error Banner with Retry & Discard
-			if w.jobSaveErr != "" && (w.jobSaveState == "validation_error" || w.jobSaveState == "error") {
-				ui.Box(c).Padding(10, 22, 0, 22).AlignSelf(ui.Stretch).Children(func() {
-					ui.Column(c).Gap(8).AlignSelf(ui.Stretch).Children(func() {
-						alertType := alertError
-						if w.jobSaveState == "validation_error" {
-							alertType = alertWarning
-						}
-						uiAlert(c, w.jobSaveErr, alertProps{
-							Type: alertType,
-						})
-						ui.Row(c).Gap(8).Justify(ui.End).AlignSelf(ui.Stretch).Children(func() {
-							if w.jobSaveState == "error" {
-								if uiButton(c, "重试保存", buttonProps{
-									Variant: buttonPrimary,
-									Size:    sizeSmall,
-								}).Clicked() {
-									_ = w.SaveSelectedJob()
+		contentWrap := ui.Column(c.Key("job-detail-content-wrap")).FillWidth().MaxHeightPercent(100)
+		if animating {
+			contentWrap.TransformOrigin(0, 0).Scale(1/sx, 1/sy)
+		}
+		contentWrap.Children(func() {
+			bodyCol := ui.Column(c.Key("job-detail-body-col")).FillWidth().MaxHeightPercent(100)
+			if animating {
+				bodyCol.Opacity(bodyAlpha)
+			}
+			bodyCol.Children(func() {
+				// Modal Header Bar (18px bold, zero border noise)
+				ui.Row(c).Padding(16, 24, 12, 24).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).
+					AlignSelf(ui.Stretch).Children(func() {
+					ui.Row(c).Grow(1).MinWidth(0).Gap(12).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).MinWidth(0).Shrink(1).Children(func() {
+							headerTitle := ui.Text(c, fmt.Sprintf("%s · %s", app.CompanyName, app.PositionName)).
+								FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
+							if animating && hasRowOrigin {
+								headerTitle.Opacity(0)
+							}
+							if !animating {
+								if tb := headerTitle.Bounds(); tb.W > 0 && tb.H > 0 {
+									st.titleRect = tb
 								}
 							}
-							if uiButton(c, "放弃修改", buttonProps{
-								Variant: buttonDefault,
-								Size:    sizeSmall,
-							}).Clicked() {
-								w.DiscardJobChanges()
-							}
+						})
+						ui.Box(c).Shrink(0).Children(func() {
+							w.renderJobSaveStatusBadge(c)
 						})
 					})
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+						delBtn := uiButton(c, "移入回收站", buttonProps{
+							Variant: buttonDefault,
+							Size:    sizeSmall,
+							Danger:  true,
+						})
+						if delBtn.Clicked() {
+							w.DeleteJobApplication(app.ID)
+						}
+						if uiActionIcon(c, iconX(), actionIconProps{
+							Title: "关闭投递详情",
+						}).Clicked() {
+							w.CloseJobDetail()
+						}
+					})
 				})
-			}
 
-			// Scrollable Detail Content Body: full-width workflow stepper + two-column details & timeline
-			uiScrollArea(c, scrollAreaProps{Direction: scrollVertical}, func() {
-				ui.Column(c).Padding(18, 22, 22, 22).Gap(16).AlignSelf(ui.Stretch).Children(func() {
-					w.renderJobWorkflowSection(c, tk, app)
-					ui.Row(c).Gap(20).AlignItems(ui.Start).AlignSelf(ui.Stretch).Wrap().Children(func() {
-						ui.Column(c).Grow(1).Basis(360).MinWidth(300).Children(func() {
-							w.renderJobMetadataSection(c, tk)
-						})
-						ui.Column(c).Grow(1).Basis(420).MinWidth(320).Children(func() {
-							w.renderJobTimelineSection(c, tk, app)
+				// Validation / Persistence Error Banner with Retry & Discard
+				if w.jobSaveErr != "" && (w.jobSaveState == "validation_error" || w.jobSaveState == "error") {
+					ui.Box(c).Padding(10, 22, 0, 22).AlignSelf(ui.Stretch).Children(func() {
+						ui.Column(c).Gap(8).AlignSelf(ui.Stretch).Children(func() {
+							alertType := alertError
+							if w.jobSaveState == "validation_error" {
+								alertType = alertWarning
+							}
+							uiAlert(c, w.jobSaveErr, alertProps{
+								Type: alertType,
+							})
+							ui.Row(c).Gap(8).Justify(ui.End).AlignSelf(ui.Stretch).Children(func() {
+								if w.jobSaveState == "error" {
+									if uiButton(c, "重试保存", buttonProps{
+										Variant: buttonPrimary,
+										Size:    sizeSmall,
+									}).Clicked() {
+										_ = w.SaveSelectedJob()
+									}
+								}
+								if uiButton(c, "放弃修改", buttonProps{
+									Variant: buttonDefault,
+									Size:    sizeSmall,
+								}).Clicked() {
+									w.DiscardJobChanges()
+								}
+							})
 						})
 					})
-				})
-			}).Grow(1).MinHeight(0).MaxHeight(640).AlignSelf(ui.Stretch)
+				}
+
+				// Scrollable Detail Content Body: full-width workflow stepper + two-column details & timeline
+				uiScrollArea(c, scrollAreaProps{Direction: scrollVertical}, func() {
+					ui.Column(c).Padding(18, 22, 22, 22).Gap(16).AlignSelf(ui.Stretch).Children(func() {
+						w.renderJobWorkflowSection(c, tk, app)
+						ui.Row(c).Gap(20).AlignItems(ui.Start).AlignSelf(ui.Stretch).Wrap().Children(func() {
+							ui.Column(c).Grow(1).Basis(360).MinWidth(300).Children(func() {
+								w.renderJobMetadataSection(c, tk)
+							})
+							ui.Column(c).Grow(1).Basis(420).MinWidth(320).Children(func() {
+								w.renderJobTimelineSection(c, tk, app)
+							})
+						})
+					})
+				}).Grow(1).MinHeight(0).MaxHeight(640).AlignSelf(ui.Stretch)
+			})
+			if animating && hasRowOrigin {
+				renderJobDetailSharedLayers(c, tk, st.snapshot, fromRect, toRect, st.titleRect, progress, rowMetaAlpha)
+			}
 		})
 	})
 
 	if panelDismissed {
 		w.CloseJobDetail()
+		if !w.jobDetailModalOpen() {
+			c.Invalidate()
+		}
 	}
+}
+
+func renderJobDetailSharedLayers(c *ui.Context, tk *uiTokens, snap jobDetailMotionSnapshot, fromRect, toRect, measuredTitle ui.Rect, progress, rowMetaAlpha float32) {
+	// 1. Origin-only row metadata (stage + applied date) fades out in first 30% of progress.
+	if rowMetaAlpha > 0.001 && (snap.StageLabel != "" || snap.AppliedDate != "") {
+		metaRightX := max(fromRect.W-240, 200)
+		metaY := max((fromRect.H-20)/2, 12)
+		ui.Row(c.Key("job-morph-row-meta")).Absolute().Left(metaRightX).Top(metaY).Gap(16).
+			AlignItems(ui.Center).Opacity(rowMetaAlpha).IgnoreInput(true).AccessHidden(true).Children(func() {
+			if snap.StageLabel != "" {
+				ui.Text(c, snap.StageLabel).FontSize(13).TextColor(tk.TextSecondary).SingleLine()
+			}
+			if snap.AppliedDate != "" {
+				ui.Text(c, snap.AppliedDate).Font("monospace").FontSize(13).TextColor(tk.TextSecondary).SingleLine()
+			}
+		})
+	}
+
+	// 2. Single shared "Company · Position" title scaling directly from row font size to 18px header.
+	if snap.Title == "" {
+		return
+	}
+	fromTitle := snap.Origin.TitleRect
+	if fromTitle.W <= 0 || fromTitle.H <= 0 {
+		fromTitle = ui.Rect{X: fromRect.X + 60, Y: fromRect.Y + 18, W: max(fromRect.W-120, 80), H: 20}
+	}
+	toTitle := measuredTitle
+	if toTitle.W <= 0 || toTitle.H <= 0 {
+		toTitle = ui.Rect{X: toRect.X + 24, Y: toRect.Y + 18, W: max(toRect.W-200, 120), H: 24}
+	}
+	fromFont := snap.Origin.TitleFontSize
+	if fromFont <= 0 {
+		fromFont = 14
+	}
+	const toFont float32 = 18
+	titleScale := lerpFloat(fromFont/toFont, 1, progress)
+	tx := lerpFloat(fromTitle.X-fromRect.X, toTitle.X-toRect.X, progress)
+	ty := lerpFloat(fromTitle.Y-fromRect.Y, toTitle.Y-toRect.Y, progress)
+	titleW := max(lerpFloat(max(fromRect.W-tx-20, 120), max(toTitle.W, 240), progress), 120)
+
+	ui.Text(c.Key("job-detail-shared-title"), snap.Title).
+		Absolute().Left(0).Top(0).Width(titleW).
+		FontSize(toFont).FontWeight(700).TextColor(tk.Text).SingleLine().
+		TransformOrigin(0, 0).Scale(titleScale, titleScale).Translate(tx, ty).
+		IgnoreInput(true).AccessHidden(true)
+}
+
+func (w *Workbench) renderClosingJobDetailOverlay(c *ui.Context, tk *uiTokens, st *jobDetailAnimState, progress, fade float32, reduceMotion bool) {
+	toRect := st.panelRect
+	if toRect.W <= 0 || toRect.H <= 0 {
+		vp := w.windowBounds
+		if vp.W <= 0 || vp.H <= 0 {
+			vp = ui.Rect{W: 1320, H: 840}
+		}
+		pw := min(float32(960), max(vp.W-32, 1))
+		ph := min(float32(720), max(vp.H-32, 1))
+		toRect = ui.Rect{X: vp.X + (vp.W-pw)/2, Y: vp.Y + (vp.H-ph)/2, W: pw, H: ph}
+	}
+
+	dimAlpha := progress
+	if reduceMotion {
+		dimAlpha = fade
+	}
+
+	ui.Overlay(c, func() {
+		back := ui.Box(c.Key("job-detail-closing-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+			Background(ui.RGBA(24, 24, 24, 0.24*dimAlpha)).
+			IgnoreInput(true).AccessHidden(true)
+
+		if reduceMotion {
+			back.Children(func() {
+				shell := ui.Column(c.Key("job-detail-closing-panel")).Absolute().
+					Left(toRect.X).Top(toRect.Y).Width(toRect.W).Height(toRect.H).
+					Radius(24).Clip().Background(tk.BgElevated).Opacity(fade).
+					IgnoreInput(true).AccessHidden(true)
+				tk.Elevate(shell, boxShadow)
+				shell.Children(func() {
+					if st.snapshot.Title != "" {
+						ui.Row(c).Padding(16, 24, 12, 24).Children(func() {
+							ui.Text(c, st.snapshot.Title).FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
+						})
+					}
+				})
+			})
+			return
+		}
+
+		fromRect, fromRadius, hasRowOrigin := resolveJobDetailOrigin(st.snapshot, toRect, w.windowBounds)
+		curRect := lerpRect(fromRect, toRect, progress)
+		curRadius := lerpFloat(fromRadius, 24, progress)
+		sx := max(curRect.W/max(toRect.W, 1), 0.01)
+		sy := max(curRect.H/max(toRect.H, 1), 0.01)
+		dx := curRect.X - toRect.X
+		dy := curRect.Y - toRect.Y
+		rowMetaAlpha := clampUnit(1 - progress/0.30)
+
+		shellRect, shellRadius, shellStrength := curRect, curRadius, progress
+		back.Draw(func(p *ui.Painter, _ ui.Rect) {
+			paintElevatedSurface(p, tk, shellRect, shellRadius, boxShadow, shellStrength)
+		})
+
+		back.Children(func() {
+			shell := ui.Box(c.Key("job-detail-closing-shell")).Absolute().
+				Left(toRect.X).Top(toRect.Y).Width(toRect.W).Height(toRect.H).
+				Radius(curRadius).Clip().
+				TransformOrigin(0, 0).Scale(sx, sy).Translate(dx, dy).
+				IgnoreInput(true).AccessHidden(true)
+			shell.Children(func() {
+				wrap := ui.Box(c.Key("job-detail-closing-wrap")).Fill().
+					TransformOrigin(0, 0).Scale(1/sx, 1/sy).
+					IgnoreInput(true).AccessHidden(true)
+				wrap.Children(func() {
+					if hasRowOrigin {
+						renderJobDetailSharedLayers(c, tk, st.snapshot, fromRect, toRect, st.titleRect, progress, rowMetaAlpha)
+					} else if st.snapshot.Title != "" {
+						bodyAlpha := clampUnit((progress - 0.35) / 0.55)
+						ui.Row(c).Padding(16, 24, 12, 24).Opacity(bodyAlpha).Children(func() {
+							ui.Text(c, st.snapshot.Title).FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
+						})
+					}
+				})
+			})
+		})
+	})
 }
 
 func (w *Workbench) renderJobSaveStatusBadge(c *ui.Context) {
@@ -287,6 +701,10 @@ func (w *Workbench) renderJobMetadataSection(c *ui.Context, tk *uiTokens) {
 				Invalid:     strings.TrimSpace(w.editJobCompany) == "",
 			})
 			in.Label("详情公司名称")
+			if w.jobDetailFocusFirst {
+				in.Focus()
+				w.jobDetailFocusFirst = false
+			}
 			if in.Changed() {
 				w.TouchJobDetailField()
 			}

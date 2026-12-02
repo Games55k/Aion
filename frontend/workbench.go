@@ -141,6 +141,15 @@ type taskCardAnchor struct {
 	Page          NavPage
 }
 
+// jobRowAnchor captures a job table row's or focus job row's on-screen geometry for row-to-modal continuity transitions.
+type jobRowAnchor struct {
+	RowRect       ui.Rect
+	TitleRect     ui.Rect
+	TitleFontSize float32
+	Radius        float32
+	Page          NavPage
+}
+
 // IsImageAttachment reports whether att has an image media type.
 func IsImageAttachment(att model.Attachment) bool {
 	return strings.HasPrefix(strings.ToLower(att.MediaType), "image/")
@@ -331,6 +340,15 @@ type Workbench struct {
 	taskDetailRestoreFocusID string
 	taskDetailMorphingID     string
 
+	// Job detail continuity transition and focus management (UI-thread owned).
+	jobRowAnchors           map[string]jobRowAnchor
+	pendingJobOrigin        *jobRowAnchor
+	pendingJobOriginID      string
+	jobDetailOpenByKeyboard bool
+	jobDetailFocusFirst     bool
+	jobDetailRestoreFocusID string
+	jobDetailMorphingID     string
+
 	// Tab and navigation directional transition state (UI-thread owned).
 	navSlideDir         int
 	navOpenedByKeyboard bool
@@ -430,6 +448,7 @@ func New(app *backend.App, host Host) *Workbench {
 		taskAttachments:           make(map[string][]model.Attachment),
 		quickTaskTitles:           make(map[model.Status]string),
 		taskCardAnchors:           make(map[string]taskCardAnchor),
+		jobRowAnchors:             make(map[string]jobRowAnchor),
 		attachmentPaths:           make(map[string]string),
 		attachmentMissing:         make(map[string]bool),
 		bitmapCache:               make(map[string]*ui.Bitmap),
@@ -1488,6 +1507,36 @@ func (w *Workbench) taskCardAnchorFor(taskID string, page NavPage) (taskCardAnch
 	a, ok := w.taskCardAnchors[taskID]
 	if !ok || a.Page != page || a.CardRect.W <= 0 || a.CardRect.H <= 0 {
 		return taskCardAnchor{}, false
+	}
+	return a, true
+}
+
+// SelectJobApplicationFromKeyboard opens the job detail modal with faster keyboard-triggered timing.
+func (w *Workbench) SelectJobApplicationFromKeyboard(appID string) {
+	w.jobDetailOpenByKeyboard = true
+	w.SelectJobApplication(appID)
+}
+
+func (w *Workbench) recordJobRowAnchor(appID string, anchor jobRowAnchor) {
+	if appID == "" || anchor.RowRect.W <= 0 || anchor.RowRect.H <= 0 {
+		return
+	}
+	if w.jobRowAnchors == nil {
+		w.jobRowAnchors = make(map[string]jobRowAnchor)
+	}
+	if _, exists := w.jobRowAnchors[appID]; !exists && len(w.jobRowAnchors) >= 256 {
+		clear(w.jobRowAnchors)
+	}
+	w.jobRowAnchors[appID] = anchor
+}
+
+func (w *Workbench) jobRowAnchorFor(appID string, page NavPage) (jobRowAnchor, bool) {
+	if appID == "" || w.jobRowAnchors == nil {
+		return jobRowAnchor{}, false
+	}
+	a, ok := w.jobRowAnchors[appID]
+	if !ok || a.Page != page || a.RowRect.W <= 0 || a.RowRect.H <= 0 {
+		return jobRowAnchor{}, false
 	}
 	return a, true
 }

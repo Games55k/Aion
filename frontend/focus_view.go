@@ -183,6 +183,18 @@ func (w *Workbench) OpenFocusJob(appID string) {
 	if !w.IsModuleVisible("job_applications") {
 		return
 	}
+	if w.navPage == NavFocus {
+		if anchor, ok := w.jobRowAnchorFor(appID, NavFocus); ok {
+			copyAnchor := anchor
+			w.pendingJobOrigin = &copyAnchor
+			w.pendingJobOriginID = appID
+			w.jobDetailOpenByKeyboard = false
+		}
+	} else {
+		w.pendingJobOrigin = nil
+		w.pendingJobOriginID = ""
+		w.jobDetailOpenByKeyboard = true
+	}
 	targetPage := NavJobActive
 	if idx := slices.IndexFunc(w.jobApps, func(a model.JobApplication) bool { return a.ID == appID }); idx >= 0 {
 		if w.jobApps[idx].Lifecycle == model.JobLifecycleClosed {
@@ -536,6 +548,7 @@ func (w *Workbench) renderFocusJobRow(c *ui.Context, tk *uiTokens, app model.Job
 		wrap.Background(tk.FillTertiary)
 	}
 
+	var titleEl ui.Element
 	wrap.Children(func() {
 		row := ui.ButtonBase(c.Key("focus-job-" + app.ID)).Grow(1).MinWidth(0).
 			AlignItems(ui.Center).Justify(ui.SpaceBetween).Cursor(ui.CursorPointer).
@@ -544,7 +557,7 @@ func (w *Workbench) renderFocusJobRow(c *ui.Context, tk *uiTokens, app model.Job
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).Grow(1).MinWidth(0).AlignSelf(ui.Stretch).Children(func() {
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 					w.renderJobAvatar(c, tk, app, 28)
-					ui.Text(c, app.CompanyName).FontSize(16).FontWeight(500).TextColor(tk.Text).SingleLine()
+					titleEl = ui.Text(c, app.CompanyName).FontSize(16).FontWeight(500).TextColor(tk.Text).SingleLine()
 				})
 				stColor := tk.TextSecondary
 				if app.Stage == model.JobStageOffer {
@@ -555,6 +568,16 @@ func (w *Workbench) renderFocusJobRow(c *ui.Context, tk *uiTokens, app model.Job
 		})
 		if row.Clicked() {
 			w.OpenFocusJob(app.ID)
+		}
+
+		if rowRect := wrap.Bounds(); rowRect.W > 0 && rowRect.H > 0 {
+			w.recordJobRowAnchor(app.ID, jobRowAnchor{
+				RowRect:       rowRect,
+				TitleRect:     titleEl.Bounds(),
+				TitleFontSize: 16,
+				Radius:        16,
+				Page:          NavFocus,
+			})
 		}
 
 		if nextStage, ok := nextJobStage(app.Stage); ok {
