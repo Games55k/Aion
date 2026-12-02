@@ -454,7 +454,8 @@ func (w *Workbench) renderFocusTaskRow(c *ui.Context, tk *uiTokens, task model.T
 	isDone := task.Status == model.Done
 
 	wrap := ui.Row(c.Key("focus-task-wrap-"+task.ID)).Padding(12, 16).Gap(16).Radius(16).
-		AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch)
+		AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).
+		Transition(listRowTransition(c.Preferences().ReduceMotion))
 	if wrap.Hovered() {
 		wrap.Background(tk.FillTertiary)
 	}

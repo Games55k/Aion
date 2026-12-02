@@ -579,11 +579,13 @@ func (w *Workbench) renderTaskDetailModal(c *ui.Context, tk *uiTokens) {
 									// mid-render re-renders a row in the same frame and can
 									// panic the renderer on a duplicate key.
 									removeTagAt := -1
+									chipTrans := tagChipTransition(c.Preferences().ReduceMotion)
 									for i, tag := range w.editTags {
 										idx := i
 										tagVal := tag
 										ui.Row(c.Key("edit-tag-"+tagVal)).Gap(4).Padding(2, 8).Radius(tk.BorderRadiusSM).
-											Background(tk.FillTertiary).AlignItems(ui.Center).Children(func() {
+											Background(tk.FillTertiary).AlignItems(ui.Center).
+											Transition(chipTrans).Children(func() {
 											ui.Text(c, "#"+tagVal).FontSize(12).TextColor(tk.Text).SingleLine()
 											rmBtn := ui.ButtonBase(c).Size(14, 14).Radius(7).Center().
 												Cursor(ui.CursorPointer).TextColor(tk.TextTertiary).
@@ -600,7 +602,8 @@ func (w *Workbench) renderTaskDetailModal(c *ui.Context, tk *uiTokens) {
 									}
 
 									// Add Tag Input + Button
-									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+									ui.Row(c.Key("add-tag-wrap-" + t.ID)).Gap(6).AlignItems(ui.Center).
+										Transition(listShiftTransition(c.Preferences().ReduceMotion)).Children(func() {
 										ui.Box(c).Width(150).Children(func() {
 											inp := uiInput(c.Key("new-tag-"+t.ID), &w.newTagInput, inputProps{
 												Placeholder: "+ 添加新标签...",
@@ -986,8 +989,10 @@ func (w *Workbench) renderSubtasksSection(c *ui.Context, tk *uiTokens, t model.T
 		}
 
 		// Subtask Rows
+		reduceMotion := c.Preferences().ReduceMotion
+		rowTrans := listRowTransition(reduceMotion)
 		if totalCount > 0 {
-			ui.Column(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
+			ui.Column(c.Key("subtask-list-" + t.ID)).Gap(6).AlignSelf(ui.Stretch).Children(func() {
 				// Structural edits are deferred to the end of the pass: swapping or
 				// deleting rows mid-render re-renders a row in the same frame and
 				// panics the renderer on a duplicate key.
@@ -1001,7 +1006,7 @@ func (w *Workbench) renderSubtasksSection(c *ui.Context, tk *uiTokens, t model.T
 					}
 					ui.Row(c.Key("subtask-"+keyID)).Padding(6, 10).Gap(8).Radius(tk.BorderRadiusSM).
 						Background(tk.FillQuaternary).Border(1, tk.BorderSecondary).
-						AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
+						AlignItems(ui.Center).AlignSelf(ui.Stretch).Transition(rowTrans).Children(func() {
 						// Checkbox
 						done := sub.Done
 						uiCheckbox(c.Key("cb-"+keyID), &done, "").
@@ -1096,7 +1101,8 @@ func (w *Workbench) renderSubtasksSection(c *ui.Context, tk *uiTokens, t model.T
 		}
 
 		// Add New Subtask Row
-		ui.Row(c).Gap(8).AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
+		ui.Row(c.Key("add-subtask-row-" + t.ID)).Gap(8).AlignItems(ui.Center).AlignSelf(ui.Stretch).
+			Transition(listShiftTransition(reduceMotion)).Children(func() {
 			var submitted bool
 			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 				inp := uiInput(c.Key("new-subtask-"+t.ID), &w.newSubtaskTitle, inputProps{

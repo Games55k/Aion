@@ -546,6 +546,88 @@ func modalTransition() ui.ElementTransition    { return baseModalTransition }
 func backdropTransition() ui.ElementTransition { return baseBackdropTransition }
 func collapseTransition() ui.ElementTransition { return baseCollapseTransition }
 
+func listRowTransition(reduceMotion bool) ui.ElementTransition {
+	if reduceMotion {
+		return ui.ElementTransition{
+			Duration:     reducedMotionFadeDuration,
+			Ease:         easeOut,
+			ExitDuration: reducedMotionFadeDuration,
+			ExitEase:     exitEase,
+			Enter:        &ui.Motion{},
+			Exit:         &ui.Motion{},
+		}
+	}
+	return ui.ElementTransition{
+		Duration:     200 * time.Millisecond,
+		Ease:         ui.EaseInOut,
+		ExitDuration: 70 * time.Millisecond,
+		ExitEase:     exitEase,
+		Position:     true,
+		Enter:        &ui.Motion{Y: -6},
+		Exit:         &ui.Motion{Y: -6},
+	}
+}
+
+func tagChipTransition(reduceMotion bool) ui.ElementTransition {
+	if reduceMotion {
+		return ui.ElementTransition{
+			Duration:     reducedMotionFadeDuration,
+			Ease:         easeOut,
+			ExitDuration: reducedMotionFadeDuration,
+			ExitEase:     exitEase,
+			Enter:        &ui.Motion{},
+			Exit:         &ui.Motion{},
+		}
+	}
+	return ui.ElementTransition{
+		Duration:     180 * time.Millisecond,
+		Ease:         ui.EaseInOut,
+		ExitDuration: 65 * time.Millisecond,
+		ExitEase:     exitEase,
+		Position:     true,
+		Enter:        &ui.Motion{Scale: 0.92},
+		Exit:         &ui.Motion{Scale: 0.92},
+	}
+}
+
+var collapsiblePanelEnterAnim = ui.Animation{
+	Duration: 120 * time.Millisecond,
+	Delay:    100 * time.Millisecond,
+	Ease:     softEase,
+}
+
+func collapsiblePanelTransition(reduceMotion bool) ui.ElementTransition {
+	if reduceMotion {
+		return ui.ElementTransition{
+			Duration:     reducedMotionFadeDuration,
+			Ease:         easeOut,
+			ExitDuration: reducedMotionFadeDuration,
+			ExitEase:     exitEase,
+			Enter:        &ui.Motion{},
+			Exit:         &ui.Motion{},
+		}
+	}
+	return ui.ElementTransition{
+		Animation:    &collapsiblePanelEnterAnim,
+		ExitDuration: 70 * time.Millisecond,
+		ExitEase:     exitEase,
+		Position:     true,
+		Enter:        &ui.Motion{Y: -6},
+		Exit:         &ui.Motion{Y: -4},
+	}
+}
+
+func listShiftTransition(reduceMotion bool) ui.ElementTransition {
+	if reduceMotion {
+		return ui.ElementTransition{}
+	}
+	return ui.ElementTransition{
+		Duration: 220 * time.Millisecond,
+		Ease:     softEase,
+		Position: true,
+	}
+}
+
 func towardSide(tr ui.ElementTransition, side motionSide) ui.ElementTransition {
 	turn := func(m *ui.Motion) *ui.Motion {
 		if m == nil {

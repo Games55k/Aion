@@ -937,8 +937,11 @@ func (w *Workbench) renderJobTimelineSection(c *ui.Context, tk *uiTokens, app mo
 		})
 
 		// Collapsible Backfill Historical Stage Form (never overwrites current stage or lifecycle)
+		reduceMotion := c.Preferences().ReduceMotion
 		if showBackfill {
-			ui.Column(c).Padding(10).Gap(8).Radius(tk.BorderRadiusSM).Background(tk.FillQuaternary.Alpha(0.55)).Border(1, tk.BorderSecondary).AlignSelf(ui.Stretch).Children(func() {
+			ui.Column(c.Key("backfill-panel")).Padding(10).Gap(8).Radius(tk.BorderRadiusSM).Background(tk.FillQuaternary.Alpha(0.55)).
+				Border(1, tk.BorderSecondary).AlignSelf(ui.Stretch).
+				Transition(collapsiblePanelTransition(reduceMotion)).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.SpaceBetween).Wrap().AlignSelf(ui.Stretch).Children(func() {
 					ui.Text(c, "补录历史阶段事件").FontSize(12).FontWeight(600).TextColor(tk.TextSecondary)
 					ui.Text(c, "仅记录过去经历，不会更改当前阶段与流程状态").FontSize(11).TextColor(tk.TextTertiary)
@@ -980,7 +983,9 @@ func (w *Workbench) renderJobTimelineSection(c *ui.Context, tk *uiTokens, app mo
 
 		// Keep this frame on one slice when a row action replaces the timeline.
 		events := w.detailJobEvents
-		ui.Column(c).Gap(0).Padding(4, 0, 0, 0).AlignSelf(ui.Stretch).Children(func() {
+		evRowTrans := listRowTransition(reduceMotion)
+		ui.Column(c.Key("timeline-events-list")).Gap(0).Padding(4, 0, 0, 0).AlignSelf(ui.Stretch).
+			Transition(listShiftTransition(reduceMotion)).Children(func() {
 			for i := range events {
 				index := i
 				if w.jobTimelineDesc {
@@ -989,7 +994,8 @@ func (w *Workbench) renderJobTimelineSection(c *ui.Context, tk *uiTokens, app mo
 				ev := events[index]
 				isLast := i == len(events)-1
 				headline, sub := formatTimelineSummary(ev, app)
-				ui.Row(c.Key("ev-" + ev.ID)).Gap(10).AlignItems(ui.Stretch).AlignSelf(ui.Stretch).Children(func() {
+				ui.Row(c.Key("ev-" + ev.ID)).Gap(10).AlignItems(ui.Stretch).AlignSelf(ui.Stretch).
+					Transition(evRowTrans).Children(func() {
 					// Left Rail: semantic dot + vertical connector line
 					ui.Column(c).Width(16).Shrink(0).AlignItems(ui.Center).Children(func() {
 						timelineEventDot(c, tk, ev)

@@ -229,9 +229,13 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 								w.backupHistoryExpanded = !w.backupHistoryExpanded
 							}
 
+							reduceMotion := c.Preferences().ReduceMotion
 							if w.backupHistoryExpanded {
-								ui.Column(c).Gap(8).AlignSelf(ui.Stretch).Children(func() {
-									for i, item := range w.managedBackups {
+								rowTrans := listRowTransition(reduceMotion)
+								ui.Column(c.Key("backup-history-panel")).Gap(8).AlignSelf(ui.Stretch).
+									Transition(collapsiblePanelTransition(reduceMotion)).Children(func() {
+									seen := make(map[string]int, len(w.managedBackups))
+									for _, item := range w.managedBackups {
 										b := item
 										kindLabel := "自动备份"
 										kindColor := tk.TextSecondary
@@ -241,16 +245,21 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 										}
 										ts := b.CreatedAt.Local().Format("2006-01-02 15:04:05")
 										baseName := filepath.Base(b.Path)
-										ui.Row(c.Key(fmt.Sprintf("backup-hist-%d", i))).Padding(10, 14).Gap(12).Radius(12).
+										keySuffix := baseName
+										if n := seen[baseName]; n > 0 {
+											keySuffix = fmt.Sprintf("%s-%d", baseName, n)
+										}
+										seen[baseName]++
+										ui.Row(c.Key("backup-hist-"+keySuffix)).Padding(10, 14).Gap(12).Radius(12).
 											Background(tk.FillTertiary).AlignItems(ui.Center).Justify(ui.SpaceBetween).
-											AlignSelf(ui.Stretch).Children(func() {
+											AlignSelf(ui.Stretch).Transition(rowTrans).Children(func() {
 											ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 												ui.Text(c, kindLabel).FontSize(13).FontWeight(600).TextColor(kindColor).SingleLine().Shrink(0)
 												ui.Text(c, ts).Font("monospace").FontSize(13).TextColor(tk.TextSecondary).SingleLine().Shrink(0)
 												ui.Text(c, baseName).Font("monospace").FontSize(13).TextColor(tk.Text).Grow(1).SingleLine()
 											})
 											ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-												if uiButton(c.Key(fmt.Sprintf("reveal-bk-%d", i)), "Finder", buttonProps{
+												if uiButton(c.Key("reveal-bk-"+keySuffix), "Finder", buttonProps{
 													Variant: buttonText,
 													Size:    sizeSmall,
 												}).Label("在 Finder 中显示备份 " + baseName).Clicked() {
@@ -260,7 +269,7 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 														_ = w.host.OpenPath(filepath.Dir(b.Path))
 													}
 												}
-												if uiButton(c.Key(fmt.Sprintf("restore-bk-%d", i)), "恢复", buttonProps{
+												if uiButton(c.Key("restore-bk-"+keySuffix), "恢复", buttonProps{
 													Variant: buttonText,
 													Size:    sizeSmall,
 												}).Disabled(w.IsBusy()).Label("恢复备份 " + baseName).Clicked() {
@@ -282,7 +291,8 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 				})
 
 				// 4. Manual Backup Export & Full Restore
-				ui.Column(c.Key("settings-card-backup-manual")).Gap(16).AlignSelf(ui.Stretch).Children(func() {
+				ui.Column(c.Key("settings-card-backup-manual")).Gap(16).AlignSelf(ui.Stretch).
+					Transition(listShiftTransition(c.Preferences().ReduceMotion)).Children(func() {
 					ui.Row(c).Gap(16).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
 						ui.Text(c, "手动备份与恢复").FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
 
@@ -354,7 +364,8 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 
 func (w *Workbench) renderSettingsModulesCard(c *ui.Context, tk *uiTokens) {
 	visibleCount := len(w.VisibleModules())
-	ui.Column(c.Key("settings-card-modules")).Gap(16).AlignSelf(ui.Stretch).Children(func() {
+	ui.Column(c.Key("settings-card-modules")).Gap(16).AlignSelf(ui.Stretch).
+		Transition(listShiftTransition(c.Preferences().ReduceMotion)).Children(func() {
 		ui.Text(c, "工作区").FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
 
 		ui.Column(c).Gap(8).AlignSelf(ui.Stretch).Children(func() {
@@ -399,7 +410,8 @@ func (w *Workbench) renderSettingsMCPCard(c *ui.Context, tk *uiTokens) {
 		cmdPreview += " " + shellQuote(a)
 	}
 
-	ui.Column(c.Key("settings-card-mcp")).Gap(16).AlignSelf(ui.Stretch).Children(func() {
+	ui.Column(c.Key("settings-card-mcp")).Gap(16).AlignSelf(ui.Stretch).
+		Transition(listShiftTransition(c.Preferences().ReduceMotion)).Children(func() {
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
 			ui.Text(c, "本地接入").FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
 			if info.Ready {
@@ -462,7 +474,8 @@ func (w *Workbench) renderSettingsUpdatesCard(c *ui.Context, tk *uiTokens) {
 		lastCheckStr = info.LastCheck.Local().Format("2006-01-02 15:04:05")
 	}
 
-	ui.Column(c.Key("settings-card-updates")).Gap(16).AlignSelf(ui.Stretch).Children(func() {
+	ui.Column(c.Key("settings-card-updates")).Gap(16).AlignSelf(ui.Stretch).
+		Transition(listShiftTransition(c.Preferences().ReduceMotion)).Children(func() {
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, "更新").FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()

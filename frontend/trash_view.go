@@ -136,7 +136,8 @@ func (w *Workbench) renderTrashView(c *ui.Context, tk *uiTokens) {
 func (w *Workbench) renderTrashRow(c *ui.Context, tk *uiTokens, item model.TrashItem, parentInTrash bool) {
 	ui.Row(c).Padding(14, 18).Gap(16).Radius(tk.BorderRadius).
 		Background(tk.BgContainer).Border(1, tk.BorderSecondary).
-		AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
+		AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).
+		Transition(listRowTransition(c.Preferences().ReduceMotion)).Children(func() {
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 			iconSVG := iconFolder()
 			tagText := "项目"
