@@ -4,12 +4,41 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"aion/backend/model"
 	"aion/backend/projects"
 
 	"github.com/egoist/mygo/ui"
 )
+
+const (
+	paletteOpenDuration         = 240 * time.Millisecond
+	paletteKeyboardOpenDuration = 180 * time.Millisecond
+	paletteCloseDuration        = 140 * time.Millisecond
+)
+
+var paletteRowTransition = ui.ElementTransition{
+	Duration:     180 * time.Millisecond,
+	Ease:         ui.EaseInOut,
+	ExitDuration: 60 * time.Millisecond,
+	ExitEase:     exitEase,
+	Position:     true,
+	Enter:        &ui.Motion{},
+	Exit:         &ui.Motion{},
+}
+
+type cmdPaletteAnimState struct {
+	initialized  bool
+	shown        bool
+	closing      bool
+	fromKeyboard bool
+	panelRect    ui.Rect
+	progress     float32
+	fade         float32
+	lastQuery    string
+	lastCount    int
+}
 
 type paletteItem struct {
 	Key      string
@@ -68,6 +97,9 @@ func (w *Workbench) reloadPaletteArchivedTasks(async bool) {
 
 // CloseCommandPalette closes the global command palette.
 func (w *Workbench) CloseCommandPalette() {
+	if w.cmdPaletteOpen && !w.cmdPaletteFromKeyboard {
+		w.cmdPaletteRestoreFocus = true
+	}
 	w.cmdPaletteOpen = false
 	w.cmdPaletteNeedFocus = false
 }
@@ -340,16 +372,108 @@ func taskStatusBadge(st model.Status) (string, tagColor) {
 }
 
 func (w *Workbench) executePaletteItem(it paletteItem) {
-	w.CloseCommandPalette()
+	w.cmdPaletteOpen = false
+	w.cmdPaletteNeedFocus = false
+	w.cmdPaletteRestoreFocus = false
 	if it.Run != nil {
 		it.Run()
 	}
 }
 
+func (w *Workbench) paletteTransformOffset(panelRect ui.Rect, fromKeyboard bool) (dx, dy, fromScale float32) {
+	if !fromKeyboard && w.cmdPaletteTriggerRect.W > 0 && panelRect.W > 0 {
+		panelCX := panelRect.X + panelRect.W/2
+		trigCX := w.cmdPaletteTriggerRect.X + w.cmdPaletteTriggerRect.W/2
+		// Nudge origin subtly toward the topbar search trigger without excessive cross-screen flight.
+		dx = min(max((trigCX-panelCX)*0.22, -72), 72)
+		dy = min(max((w.cmdPaletteTriggerRect.Y-panelRect.Y)*0.5, -32), -8)
+		return dx, dy, 0.94
+	}
+	return 0, -12, 0.96
+}
+
 func (w *Workbench) renderCommandPaletteModal(c *ui.Context, tk *uiTokens) {
-	m := modalTransition()
-	dialogPresent(c.Key("command-palette"), &w.cmdPaletteOpen, motionOfDialog(m), func(backdrop, panel ui.Element, shown, dim float32, closing bool) {
+	host := ui.Box(c.Key("cmd-palette-motion-host")).Absolute().Size(0, 0)
+	st := ui.Local(host, "anim", func() cmdPaletteAnimState { return cmdPaletteAnimState{} })
+
+	reduceMotion := c.Preferences().ReduceMotion
+	instant := c.Instant()
+	firstMount := !st.initialized
+	st.initialized = true
+
+	if w.cmdPaletteOpen {
+		if !st.shown {
+			st.shown = true
+			st.closing = false
+			st.fromKeyboard = w.cmdPaletteFromKeyboard
+			if firstMount {
+				host.Jump("pal-progress", 1)
+				host.Jump("pal-fade", 1)
+			} else {
+				host.Jump("pal-progress", 0)
+				host.Jump("pal-fade", 0)
+			}
+		} else if st.closing {
+			// Reopened mid-close: smoothly reverse from current frame.
+			st.closing = false
+			st.fromKeyboard = w.cmdPaletteFromKeyboard
+		}
+	} else {
+		if !st.shown {
+			return
+		}
+		if !st.closing {
+			st.closing = true
+		}
+	}
+
+	target := float32(1)
+	dur := paletteOpenDuration
+	ease := softEase
+	if st.fromKeyboard {
+		dur = paletteKeyboardOpenDuration
+	}
+	if st.closing {
+		target = 0
+		dur = paletteCloseDuration
+		ease = exitEase
+	}
+
+	progress := host.AnimateTo("pal-progress", target, ui.Animation{
+		Duration: dur,
+		Ease:     ease,
+	})
+	fadeDur := reducedMotionFadeDuration
+	fadeEase := easeOut
+	if !reduceMotion {
+		fadeDur = dur
+		fadeEase = ease
+	}
+	fade := host.AnimateTo("pal-fade", target, ui.Animation{
+		Duration:  fadeDur,
+		Ease:      fadeEase,
+		NonMotion: true,
+	})
+	st.progress = progress
+	st.fade = fade
+
+	if st.closing {
+		done := (!reduceMotion && progress <= 0.001) || (reduceMotion && fade <= 0.001)
+		if done {
+			*st = cmdPaletteAnimState{initialized: true}
+			c.Invalidate()
+			return
+		}
+		w.renderClosingCommandPaletteOverlay(c, tk, st, progress, fade, reduceMotion)
+		return
+	}
+
+	var dismissed bool
+	dialogOpen := true
+	ui.DialogBase(c.Key("command-palette"), &dialogOpen, func(backdrop, panel ui.Element) {
 		items := w.buildCommandPaletteItems(w.cmdPaletteQuery)
+		st.lastQuery = w.cmdPaletteQuery
+		st.lastCount = len(items)
 		if len(items) == 0 {
 			w.cmdPaletteIndex = 0
 		} else {
@@ -361,30 +485,54 @@ func (w *Workbench) renderCommandPaletteModal(c *ui.Context, tk *uiTokens) {
 			}
 		}
 
-		if !closing {
-			switch {
-			case panel.OverlayShortcut(0, ui.KeyEscape):
-				w.CloseCommandPalette()
-			case panel.OverlayShortcut(0, ui.KeyDown) && len(items) > 0:
-				w.cmdPaletteIndex = (w.cmdPaletteIndex + 1) % len(items)
-			case panel.OverlayShortcut(0, ui.KeyUp) && len(items) > 0:
-				w.cmdPaletteIndex = (w.cmdPaletteIndex - 1 + len(items)) % len(items)
-			case panel.OverlayShortcut(0, ui.KeyEnter) && len(items) > 0:
-				w.executePaletteItem(items[w.cmdPaletteIndex])
-			}
+		switch {
+		case panel.OverlayShortcut(0, ui.KeyEscape):
+			w.CloseCommandPalette()
+		case panel.OverlayShortcut(0, ui.KeyDown) && len(items) > 0:
+			w.cmdPaletteIndex = (w.cmdPaletteIndex + 1) % len(items)
+		case panel.OverlayShortcut(0, ui.KeyUp) && len(items) > 0:
+			w.cmdPaletteIndex = (w.cmdPaletteIndex - 1 + len(items)) % len(items)
+		case panel.OverlayShortcut(0, ui.KeyEnter) && len(items) > 0:
+			w.executePaletteItem(items[w.cmdPaletteIndex])
 		}
 
-		backdrop.Padding(72, 16, 32, 16).AlignItems(ui.Center).Justify(ui.Start).
-			Background(tk.BgContainer.Alpha(0.45 * dim))
-		from := m.Enter.Scale
-		if closing {
-			from = m.Exit.Scale
+		if panel.Dismissed() {
+			dismissed = true
 		}
-		scale := from + (1-from)*shown
+
+		dimAlpha := progress
+		if reduceMotion {
+			dimAlpha = fade
+		}
+		backdrop.Padding(72, 16, 32, 16).AlignItems(ui.Center).Justify(ui.Start).
+			Background(tk.BgContainer.Alpha(0.45 * dimAlpha))
+
 		panel.Width(640).MaxWidthPercent(100).MaxHeight(540).Radius(24).Clip().
-			Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize).
-			Scale(scale, scale).Opacity(shown)
+			Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize)
 		tk.Elevate(panel, boxShadow)
+
+		animating := !reduceMotion && !instant && progress < 0.999
+		if !animating {
+			if b := panel.Bounds(); b.W > 0 && b.H > 0 {
+				st.panelRect = b
+			}
+		}
+		if reduceMotion {
+			panel.Opacity(fade)
+		} else if animating {
+			refRect := st.panelRect
+			if refRect.W <= 0 {
+				vp := w.windowBounds
+				if vp.W <= 0 {
+					vp = ui.Rect{W: 1320, H: 840}
+				}
+				pw := min(float32(640), max(vp.W-32, 1))
+				refRect = ui.Rect{X: vp.X + (vp.W-pw)/2, Y: vp.Y + 72, W: pw, H: 480}
+			}
+			dx, dy, fromScale := w.paletteTransformOffset(refRect, st.fromKeyboard)
+			sc := lerpFloat(fromScale, 1, progress)
+			panel.TransformOrigin(0.5, 0).Scale(sc, sc).Translate(dx*(1-progress), dy*(1-progress))
+		}
 
 		panel.Children(func() {
 			// Search Bar Header
@@ -396,28 +544,41 @@ func (w *Workbench) renderCommandPaletteModal(c *ui.Context, tk *uiTokens) {
 					Placeholder("搜索项目、任务、投递或命令").
 					Label("全局命令面板搜索").
 					Grow(1).MinWidth(0).FontSize(16).TextColor(tk.Text)
-				if w.cmdPaletteNeedFocus && !closing {
+				if w.cmdPaletteNeedFocus {
 					inp.Focus()
 					w.cmdPaletteNeedFocus = false
 				}
 				if w.cmdPaletteQuery != beforeQ {
 					w.cmdPaletteIndex = 0
 				}
-				if inp.Submitted() && len(items) > 0 && !closing {
+				if inp.Submitted() && len(items) > 0 {
 					w.executePaletteItem(items[w.cmdPaletteIndex])
 				}
-				uiTag(c, "Esc", tagProps{
-					Size:    sizeSmall,
-					Variant: tagFilled,
-					Color:   tagGray,
+				escWrap := ui.Box(c.Key("cmd-palette-esc"))
+				if animating {
+					escWrap.Translate(14*(1-progress), 0).Opacity(progress)
+				}
+				escWrap.Children(func() {
+					uiTag(c, "Esc", tagProps{
+						Size:    sizeSmall,
+						Variant: tagFilled,
+						Color:   tagGray,
+					})
 				})
 			})
 
-			// Results List
+			// Results List with Smooth Filter Reflow and Single Sliding Highlight
 			ui.Scroll(c.Key("cmd-palette-scroll")).Shrink(1).MaxHeight(400).AlignSelf(ui.Stretch).Children(func() {
-				ui.Column(c).Padding(4, 12, 12, 12).Gap(4).AlignSelf(ui.Stretch).Children(func() {
+				listCol := ui.Column(c.Key("cmd-palette-list")).Padding(4, 12, 12, 12).Gap(4).AlignSelf(ui.Stretch)
+				hlState := ui.Local(listCol, "palette-hl", func() slidingHighlightState { return slidingHighlightState{} })
+				useStaticHL := instant || listCol.Bounds().W <= 0
+				hlKey := ""
+				var hlRect ui.Rect
+
+				listCol.Children(func() {
 					if len(items) == 0 {
-						ui.Column(c).Padding(40, 16).Gap(8).AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
+						ui.Column(c.Key("palette-empty")).Padding(40, 16).Gap(8).AlignItems(ui.Center).AlignSelf(ui.Stretch).
+							Transition(paletteRowTransition).Children(func() {
 							ui.Text(c, "无匹配结果").FontSize(14).FontWeight(500).TextColor(tk.TextSecondary)
 						})
 						return
@@ -432,15 +593,17 @@ func (w *Workbench) renderCommandPaletteModal(c *ui.Context, tk *uiTokens) {
 							if idx == 0 {
 								topPad = 4
 							}
-							ui.Row(c.Key("grp-"+item.Group)).Padding(topPad, 12, 4, 12).AlignSelf(ui.Stretch).Children(func() {
+							ui.Row(c.Key("grp-"+item.Group)).Padding(topPad, 12, 4, 12).AlignSelf(ui.Stretch).
+								Transition(paletteRowTransition).Children(func() {
 								ui.Text(c, item.Group).FontSize(12).FontWeight(600).TextColor(tk.TextSecondary).SingleLine()
 							})
 						}
 						selected := idx == w.cmdPaletteIndex
 						btn := ui.ButtonBase(c.Key(item.Key)).Padding(12, 12).Gap(12).Radius(12).
 							AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).
-							Cursor(ui.CursorPointer).Label("命令面板项 " + item.Title)
-						if selected {
+							Cursor(ui.CursorPointer).Label("命令面板项 " + item.Title).
+							Transition(paletteRowTransition)
+						if selected && useStaticHL {
 							btn.Background(tk.FillQuaternary)
 						}
 						btn.Children(func() {
@@ -474,6 +637,10 @@ func (w *Workbench) renderCommandPaletteModal(c *ui.Context, tk *uiTokens) {
 								}
 							})
 						})
+						if selected {
+							hlKey = item.Key
+							hlRect = btn.Bounds()
+						}
 						if btn.Hovered() && w.cmdPaletteIndex != idx {
 							w.cmdPaletteIndex = idx
 						}
@@ -482,6 +649,7 @@ func (w *Workbench) renderCommandPaletteModal(c *ui.Context, tk *uiTokens) {
 						}
 					}
 				})
+				applySlidingHighlight(c, listCol, hlState, hlKey, hlRect, tk.FillQuaternary, 12)
 			})
 
 			// Footer Status
@@ -489,6 +657,52 @@ func (w *Workbench) renderCommandPaletteModal(c *ui.Context, tk *uiTokens) {
 				Background(tk.FillQuaternary).Children(func() {
 				ui.Text(c, "↑↓ 选择  ·  ↵ 执行  ·  Esc 关闭").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
 				ui.Text(c, fmt.Sprintf("%d 项", len(items))).FontSize(12).TextColor(tk.TextSecondary).SingleLine()
+			})
+		})
+	})
+
+	if dismissed && w.cmdPaletteOpen {
+		w.CloseCommandPalette()
+		c.Invalidate()
+	}
+}
+
+func (w *Workbench) renderClosingCommandPaletteOverlay(c *ui.Context, tk *uiTokens, st *cmdPaletteAnimState, progress, fade float32, reduceMotion bool) {
+	dimAlpha := progress
+	if reduceMotion {
+		dimAlpha = fade
+	}
+	ui.Overlay(c, func() {
+		back := ui.Box(c.Key("cmd-palette-closing-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+			Padding(72, 16, 32, 16).AlignItems(ui.Center).Justify(ui.Start).
+			Background(tk.BgContainer.Alpha(0.45 * dimAlpha)).
+			IgnoreInput(true).AccessHidden(true)
+		back.Children(func() {
+			h := st.panelRect.H
+			if h <= 0 {
+				h = 360
+			}
+			shell := ui.Column(c.Key("cmd-palette-closing-panel")).Width(640).MaxWidthPercent(100).Height(h).
+				Radius(24).Clip().Background(tk.BgElevated).TextColor(tk.Text).
+				IgnoreInput(true).AccessHidden(true)
+			tk.Elevate(shell, boxShadow)
+			if reduceMotion {
+				shell.Opacity(fade)
+			} else {
+				dx, dy, fromScale := w.paletteTransformOffset(st.panelRect, st.fromKeyboard)
+				sc := lerpFloat(fromScale, 1, progress)
+				shell.TransformOrigin(0.5, 0).Scale(sc, sc).Translate(dx*(1-progress), dy*(1-progress)).Opacity(progress)
+			}
+			shell.Children(func() {
+				ui.Row(c).Padding(16, 20).Gap(12).AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
+					uiIconBox(c, iconSearch(), tk.TextSecondary)
+					q := st.lastQuery
+					if q == "" {
+						ui.Text(c, "搜索项目、任务、投递或命令").FontSize(16).TextColor(tk.TextPlaceholder).SingleLine()
+					} else {
+						ui.Text(c, q).FontSize(16).TextColor(tk.Text).SingleLine()
+					}
+				})
 			})
 		})
 	})

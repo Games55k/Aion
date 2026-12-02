@@ -427,6 +427,9 @@ type Workbench struct {
 	cmdPaletteQuery           string
 	cmdPaletteIndex           int
 	cmdPaletteNeedFocus       bool
+	cmdPaletteFromKeyboard    bool
+	cmdPaletteRestoreFocus    bool
+	cmdPaletteTriggerRect     ui.Rect
 	settingWrites             map[string]func() func()
 	settingErrors             map[string]string
 }
@@ -3377,6 +3380,7 @@ func (w *Workbench) View(c *ui.Context) {
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyK, func() {
 		if !c.ShortcutRepeated() {
+			w.cmdPaletteFromKeyboard = true
 			w.ToggleCommandPalette()
 		}
 	})

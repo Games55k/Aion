@@ -47,8 +47,16 @@ func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 				searchBtn.TextColor(tk.TextSecondary)
 			}
 			searchBtn.Children(func() { uiIconBox(c, iconSearch(), ui.Color{}) })
+			if b := searchBtn.Bounds(); b.W > 0 && b.H > 0 {
+				w.cmdPaletteTriggerRect = b
+			}
+			if !w.cmdPaletteOpen && w.cmdPaletteRestoreFocus {
+				searchBtn.Focus(ui.FocusOptions{PreventScroll: true})
+				w.cmdPaletteRestoreFocus = false
+			}
 			uiTooltip(c, searchBtn, "搜索 ⌘K")
 			if searchBtn.Clicked() {
+				w.cmdPaletteFromKeyboard = false
 				w.OpenCommandPalette()
 			}
 
