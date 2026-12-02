@@ -455,12 +455,12 @@ var (
 	tooltipEnterAnim = bouncySpring(280 * time.Millisecond)
 
 	basePopupTransition = ui.ElementTransition{
-		Duration:     150 * time.Millisecond,
-		Ease:         easeOut,
-		ExitDuration: 75 * time.Millisecond,
-		ExitEase:     cssEaseIn,
-		Enter:        &ui.Motion{Scale: 0.96, Y: -6, Flip: true},
-		Exit:         &ui.Motion{Scale: 0.96, Y: -6, Flip: true},
+		Duration:     220 * time.Millisecond,
+		Ease:         softEase,
+		ExitDuration: 130 * time.Millisecond,
+		ExitEase:     exitEase,
+		Enter:        &ui.Motion{Scale: 0.92, Y: -6, Flip: true},
+		Exit:         &ui.Motion{Scale: 0.94, Y: -4, Flip: true},
 	}
 	baseTooltipTransition = ui.ElementTransition{
 		Animation:    &tooltipEnterAnim,
@@ -513,6 +513,12 @@ var (
 	tabPillKeyboardTrailDuration    = 200 * time.Millisecond
 	tabContentSlideDuration         = 220 * time.Millisecond
 	tabContentKeyboardSlideDuration = 160 * time.Millisecond
+
+	popupItemStaggerBaseDelay  = 85 * time.Millisecond
+	popupItemStaggerStep       = 25 * time.Millisecond
+	popupItemFadeDuration      = 120 * time.Millisecond
+	popupHighlightMoveDuration = 150 * time.Millisecond
+	calendarStepDuration       = 180 * time.Millisecond
 )
 
 func paintElevatedSurface(p *ui.Painter, tk *uiTokens, r ui.Rect, radius float32, level uiElevation, shadowStrength float32) {

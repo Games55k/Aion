@@ -230,21 +230,33 @@ func uiSelect(c *ui.Context, selected *string, p selectProps) ui.Element {
 			Background(tk.BgElevated).Transition(popupTransition()).AttachedOrigin()
 		tk.Elevate(panel, boxShadowSecondary)
 		ui.Scroll(c).MaxHeight(384).Padding(4).Children(func() {
-			for _, o := range p.Options {
-				renderSelectOption(c.Key(o.Value), tk, sel, o, o.Value == *selected)
-			}
+			listCol := ui.Column(c.Key("select-options")).AlignSelf(ui.Stretch)
+			hlState := ui.Local(listCol, "select-hl", func() slidingHighlightState { return slidingHighlightState{} })
+			useStatic := c.Instant() || listCol.Bounds().W <= 0
+			hlKey := ""
+			var hlRect ui.Rect
+			listCol.Children(func() {
+				for idx, o := range p.Options {
+					item := renderSelectOption(c.Key(o.Value), tk, sel, o, o.Value == *selected, idx, useStatic)
+					if !o.Disabled && item.Highlighted() {
+						hlKey = o.Value
+						hlRect = item.Bounds()
+					}
+				}
+			})
+			applySlidingHighlight(c, listCol, hlState, hlKey, hlRect, tk.FillTertiary, tk.BorderRadiusSM)
 		})
 	})
 	return tr
 }
 
-func renderSelectOption(c *ui.Context, tk *uiTokens, sel ui.SelectParts[string], o selectOption, chosen bool) {
+func renderSelectOption(c *ui.Context, tk *uiTokens, sel ui.SelectParts[string], o selectOption, chosen bool, idx int, useStaticHighlight bool) ui.Element {
 	item := sel.Item(o.Value).Disabled(o.Disabled).Padding(6, 12).MinHeight(32).Gap(8).AlignItems(ui.Center).
-		Radius(tk.BorderRadiusSM).AlignSelf(ui.Stretch).FontSize(14).TextColor(tk.Text).Transition(optionTransition)
+		Radius(tk.BorderRadiusSM).AlignSelf(ui.Stretch).FontSize(14).TextColor(tk.Text).Transition(staggeredPopupItemTransition(idx))
 	switch {
 	case o.Disabled:
 		item.TextColor(tk.TextDisabled).Cursor(ui.CursorNotAllowed)
-	case item.Highlighted():
+	case useStaticHighlight && item.Highlighted():
 		item.Background(tk.FillTertiary).Cursor(ui.CursorPointer)
 	default:
 		item.Cursor(ui.CursorPointer)
@@ -258,6 +270,7 @@ func renderSelectOption(c *ui.Context, tk *uiTokens, sel ui.SelectParts[string],
 			ui.Icon(c, iconCheck()).FontSize(14).TextColor(tk.Primary).Margin(0, 0, 0, 8)
 		}
 	})
+	return item
 }
 
 type datePickerProps struct {
@@ -338,6 +351,27 @@ type calendarState struct {
 	view, cursor, last time.Time
 	mode               calendarMode
 	init, moved        bool
+	navDir             int
+	modeZoom           int
+}
+
+func calendarViewTransition(navDir, modeZoom int) ui.ElementTransition {
+	switch {
+	case navDir != 0:
+		return ui.ElementTransition{
+			Duration: calendarStepDuration,
+			Ease:     softEase,
+			Enter:    &ui.Motion{X: float32(navDir) * 18},
+		}
+	case modeZoom != 0:
+		return ui.ElementTransition{
+			Duration: calendarStepDuration,
+			Ease:     softEase,
+			Enter:    &ui.Motion{Scale: 0.94},
+		}
+	default:
+		return ui.ElementTransition{Duration: -1}
+	}
 }
 
 const (
@@ -365,28 +399,40 @@ func uiCalendar(c *ui.Context, value *time.Time, p calendarProps) ui.Element {
 
 	root.Children(func() {
 		calendarHeader(c, tk, st)
-		body := ui.Column(c).Padding(4, 12, 12, 12)
+		body := ui.Column(c).Padding(4, 12, 12, 12).Clip()
 		body.Children(func() {
+			tr := calendarViewTransition(st.navDir, st.modeZoom)
 			switch st.mode {
 			case modeMonth:
-				pickGrid(c, tk, 3, 12, func(i int) (string, string, bool, bool) {
-					m := time.Month(i + 1)
-					return m.String()[:3], m.String()[:3], true, st.view.Month() == m
-				}, func(i int) {
-					st.view = time.Date(st.view.Year(), time.Month(i+1), 1, 0, 0, 0, 0, time.Local)
-					st.mode = modeDate
+				ui.Column(c.Key("cal-m-" + strconv.Itoa(st.view.Year()))).Transition(tr).Children(func() {
+					pickGrid(c, tk, 3, 12, func(i int) (string, string, bool, bool) {
+						m := time.Month(i + 1)
+						return m.String()[:3], m.String()[:3], true, st.view.Month() == m
+					}, func(i int) {
+						st.view = time.Date(st.view.Year(), time.Month(i+1), 1, 0, 0, 0, 0, time.Local)
+						st.mode = modeDate
+						st.navDir = 0
+						st.modeZoom = 1
+					})
 				})
 			case modeYear:
 				start := st.view.Year()/10*10 - 1
-				pickGrid(c, tk, 3, 12, func(i int) (string, string, bool, bool) {
-					y := strconv.Itoa(start + i)
-					return y, y, i > 0 && i < 11, st.view.Year() == start+i
-				}, func(i int) {
-					st.view = time.Date(start+i, st.view.Month(), 1, 0, 0, 0, 0, time.Local)
-					st.mode = modeDate
+				ui.Column(c.Key("cal-y-" + strconv.Itoa(start))).Transition(tr).Children(func() {
+					pickGrid(c, tk, 3, 12, func(i int) (string, string, bool, bool) {
+						y := strconv.Itoa(start + i)
+						return y, y, i > 0 && i < 11, st.view.Year() == start+i
+					}, func(i int) {
+						st.view = time.Date(start+i, st.view.Month(), 1, 0, 0, 0, 0, time.Local)
+						st.mode = modeDate
+						st.navDir = 0
+						st.modeZoom = 1
+					})
 				})
 			default:
-				dayGrid(c, tk, value, st, p, today, disabled, choose)
+				key := "cal-d-" + strconv.Itoa(st.view.Year()) + "-" + strconv.Itoa(int(st.view.Month()))
+				ui.Column(c.Key(key)).Transition(tr).Children(func() {
+					dayGrid(c, tk, value, st, p, today, disabled, choose)
+				})
 			}
 		})
 		if !p.NoToday && st.mode == modeDate {
@@ -409,7 +455,20 @@ func uiCalendar(c *ui.Context, value *time.Time, p calendarProps) ui.Element {
 }
 
 func calendarHeader(c *ui.Context, tk *uiTokens, st *calendarState) {
-	shift := func(years, months int) { st.view = st.view.AddDate(years, months, 0) }
+	shift := func(years, months int) {
+		if years > 0 || months > 0 {
+			st.navDir = 1
+		} else if years < 0 || months < 0 {
+			st.navDir = -1
+		}
+		st.modeZoom = 0
+		st.view = st.view.AddDate(years, months, 0)
+	}
+	setMode := func(m calendarMode) {
+		st.navDir = 0
+		st.modeZoom = -1
+		st.mode = m
+	}
 	ui.Row(c).Gap(2).AlignItems(ui.Center).Padding(12, 12, 4, 12).Children(func() {
 		switch st.mode {
 		case modeYear:
@@ -423,10 +482,10 @@ func calendarHeader(c *ui.Context, tk *uiTokens, st *calendarState) {
 		ui.Row(c).Grow(1).MinWidth(0).Gap(4).Justify(ui.Center).FontWeight(600).FontSize(14).Children(func() {
 			switch st.mode {
 			case modeDate:
-				viewButton(c, tk, st.view.Month().String()[:3], func() { st.mode = modeMonth })
-				viewButton(c, tk, strconv.Itoa(st.view.Year()), func() { st.mode = modeYear })
+				viewButton(c, tk, st.view.Month().String()[:3], func() { setMode(modeMonth) })
+				viewButton(c, tk, strconv.Itoa(st.view.Year()), func() { setMode(modeYear) })
 			case modeMonth:
-				viewButton(c, tk, strconv.Itoa(st.view.Year()), func() { st.mode = modeYear })
+				viewButton(c, tk, strconv.Itoa(st.view.Year()), func() { setMode(modeYear) })
 			case modeYear:
 				start := st.view.Year() / 10 * 10
 				ui.Text(c, strconv.Itoa(start)+"-"+strconv.Itoa(start+9)).Padding(2, 4)
@@ -486,6 +545,8 @@ func dayGrid(c *ui.Context, tk *uiTokens, value *time.Time, st *calendarState, p
 		months int
 	}{{ui.KeyPageUp, -1}, {ui.KeyPageDown, 1}} {
 		if grid.Shortcut(0, k.key) {
+			st.navDir = k.months
+			st.modeZoom = 0
 			st.cursor = st.cursor.AddDate(0, k.months, 0)
 			st.view, st.moved = monthOf(st.cursor), true
 			start = st.view.AddDate(0, 0, -int((st.view.Weekday()-p.WeekStart+7)%7))
