@@ -159,6 +159,18 @@ func (w *Workbench) OpenFocusTask(task model.Task) {
 	if !w.IsModuleVisible("projects") {
 		return
 	}
+	if w.navPage == NavFocus {
+		if anchor, ok := w.taskCardAnchorFor(task.ID, NavFocus); ok {
+			copyAnchor := anchor
+			w.pendingTaskOrigin = &copyAnchor
+			w.pendingTaskOriginID = task.ID
+			w.taskDetailOpenByKeyboard = false
+		}
+	} else {
+		w.pendingTaskOrigin = nil
+		w.pendingTaskOriginID = ""
+		w.taskDetailOpenByKeyboard = true
+	}
 	w.SelectProject(task.ProjectID)
 	w.SelectTask(task.ID)
 }
@@ -425,6 +437,7 @@ func (w *Workbench) renderFocusTaskRow(c *ui.Context, tk *uiTokens, task model.T
 		}
 
 		// Task Title + Project Name
+		var titleEl ui.Element
 		row := ui.ButtonBase(c.Key("focus-task-" + task.ID)).Grow(1).MinWidth(0).
 			AlignItems(ui.Start).Justify(ui.Start).Cursor(ui.CursorPointer).
 			Label("打开聚焦任务 " + task.Title)
@@ -434,12 +447,22 @@ func (w *Workbench) renderFocusTaskRow(c *ui.Context, tk *uiTokens, task model.T
 				if isDone {
 					titleColor = tk.TextSecondary
 				}
-				ui.Text(c, task.Title).FontSize(16).FontWeight(500).TextColor(titleColor).SingleLine()
+				titleEl = ui.Text(c, task.Title).FontSize(16).FontWeight(500).TextColor(titleColor).SingleLine()
 				ui.Text(c, projName).FontSize(14).TextColor(tk.TextSecondary).SingleLine()
 			})
 		})
 		if row.Clicked() {
 			w.OpenFocusTask(task)
+		}
+
+		if cardRect := wrap.Bounds(); cardRect.W > 0 && cardRect.H > 0 {
+			w.recordTaskCardAnchor(task.ID, taskCardAnchor{
+				CardRect:      cardRect,
+				TitleRect:     titleEl.Bounds(),
+				TitleFontSize: 16,
+				Radius:        16,
+				Page:          NavFocus,
+			})
 		}
 
 		// Right: Due Date + Intent-Revealed Actions

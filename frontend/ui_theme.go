@@ -489,7 +489,39 @@ var (
 		Enter:    &ui.Motion{Collapse: true, Y: 6},
 		Exit:     &ui.Motion{Collapse: true, Y: -6},
 	}
+
+	taskDetailOpenDuration         = 300 * time.Millisecond
+	taskDetailKeyboardOpenDuration = 220 * time.Millisecond
+	taskDetailCloseDuration        = 240 * time.Millisecond
+	reducedMotionFadeDuration      = 150 * time.Millisecond
+	cardActionBarTransition        = ui.ElementTransition{
+		Duration:     120 * time.Millisecond,
+		Ease:         easeOut,
+		ExitDuration: 100 * time.Millisecond,
+		ExitEase:     exitEase,
+		Enter:        &ui.Motion{},
+		Exit:         &ui.Motion{},
+	}
 )
+
+func paintElevatedSurface(p *ui.Painter, tk *uiTokens, r ui.Rect, radius float32, level uiElevation, shadowStrength float32) {
+	strength := min(max(shadowStrength, 0), 1)
+	if strength > 0 {
+		for _, l := range shadowLayers[level] {
+			a := l.light
+			if tk.Dark {
+				a = l.dark
+			}
+			p.Shadow(r, radius, 0, l.y, l.blur, l.spread, ui.RGBA(0, 0, 0, a*strength))
+		}
+		if tk.Dark {
+			p.Shadow(r, radius, 0, 0, 0, 1, ui.RGBA(255, 255, 255, 0.18*strength))
+		} else {
+			p.Shadow(r, radius, 0, 0, 0, 1, ui.RGBA(0, 0, 0, 0.05*strength))
+		}
+	}
+	p.Fill(r, tk.BgElevated, radius)
+}
 
 func popupTransition() ui.ElementTransition    { return basePopupTransition }
 func tooltipTransition() ui.ElementTransition  { return baseTooltipTransition }

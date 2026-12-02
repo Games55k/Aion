@@ -132,6 +132,15 @@ type DragTaskPayload struct {
 	FromStatus model.Status
 }
 
+// taskCardAnchor captures a task card's or focus row's on-screen geometry for card-to-drawer continuity transitions.
+type taskCardAnchor struct {
+	CardRect      ui.Rect
+	TitleRect     ui.Rect
+	TitleFontSize float32
+	Radius        float32
+	Page          NavPage
+}
+
 // IsImageAttachment reports whether att has an image media type.
 func IsImageAttachment(att model.Attachment) bool {
 	return strings.HasPrefix(strings.ToLower(att.MediaType), "image/")
@@ -312,6 +321,16 @@ type Workbench struct {
 	afterRecordWrite   func()
 	deletingTaskID     string
 
+	// Task detail continuity transition and focus management (UI-thread owned).
+	windowBounds             ui.Rect
+	taskCardAnchors          map[string]taskCardAnchor
+	pendingTaskOrigin        *taskCardAnchor
+	pendingTaskOriginID      string
+	taskDetailOpenByKeyboard bool
+	taskDetailFocusTitle     bool
+	taskDetailRestoreFocusID string
+	taskDetailMorphingID     string
+
 	// Preview caches are owned by the UI thread; workers publish through Host.Dispatch.
 	attachmentPaths   map[string]string
 	attachmentMissing map[string]bool
@@ -404,6 +423,7 @@ func New(app *backend.App, host Host) *Workbench {
 		projectNames:              make(map[string]string),
 		taskAttachments:           make(map[string][]model.Attachment),
 		quickTaskTitles:           make(map[model.Status]string),
+		taskCardAnchors:           make(map[string]taskCardAnchor),
 		attachmentPaths:           make(map[string]string),
 		attachmentMissing:         make(map[string]bool),
 		bitmapCache:               make(map[string]*ui.Bitmap),
@@ -1357,9 +1377,41 @@ func (w *Workbench) SelectTask(taskID string) {
 	})
 }
 
+// SelectTaskFromKeyboard opens the task detail modal with faster keyboard-triggered timing.
+func (w *Workbench) SelectTaskFromKeyboard(taskID string) {
+	w.taskDetailOpenByKeyboard = true
+	w.SelectTask(taskID)
+}
+
+func (w *Workbench) recordTaskCardAnchor(taskID string, anchor taskCardAnchor) {
+	if taskID == "" || anchor.CardRect.W <= 0 || anchor.CardRect.H <= 0 {
+		return
+	}
+	if w.taskCardAnchors == nil {
+		w.taskCardAnchors = make(map[string]taskCardAnchor)
+	}
+	if _, exists := w.taskCardAnchors[taskID]; !exists && len(w.taskCardAnchors) >= 256 {
+		clear(w.taskCardAnchors)
+	}
+	w.taskCardAnchors[taskID] = anchor
+}
+
+func (w *Workbench) taskCardAnchorFor(taskID string, page NavPage) (taskCardAnchor, bool) {
+	if taskID == "" || w.taskCardAnchors == nil {
+		return taskCardAnchor{}, false
+	}
+	a, ok := w.taskCardAnchors[taskID]
+	if !ok || a.Page != page || a.CardRect.W <= 0 || a.CardRect.H <= 0 {
+		return taskCardAnchor{}, false
+	}
+	return a, true
+}
+
 func (w *Workbench) selectLoadedTask(t model.Task) {
 	w.selectedTaskID = t.ID
 	w.detailExpanded = true
+	w.taskDetailFocusTitle = true
+	w.taskDetailRestoreFocusID = ""
 	w.lastSavedAt = time.Time{}
 	w.clearDetailTransientInputs()
 	w.syncDetailFromTask(t)
@@ -1444,7 +1496,11 @@ func (w *Workbench) ClearSelectedTask() {
 	if !w.afterPendingSave(func() { w.ClearSelectedTask() }) {
 		return
 	}
+	prevID := w.selectedTaskID
 	w.resetSelectedTaskState()
+	if prevID != "" && w.navPage == NavProjectBoard {
+		w.taskDetailRestoreFocusID = prevID
+	}
 }
 
 func (w *Workbench) syncDetailFromTask(t model.Task) {
@@ -3205,7 +3261,11 @@ func (w *Workbench) View(c *ui.Context) {
 		}
 	})
 
-	ui.Column(c).Fill().Background(tk.BgLayout).TextColor(tk.Text).FontSize(tk.FontSize).Children(func() {
+	root := ui.Column(c).Fill().Background(tk.BgLayout).TextColor(tk.Text).FontSize(tk.FontSize)
+	if b := root.Bounds(); b.W > 0 && b.H > 0 {
+		w.windowBounds = b
+	}
+	root.Children(func() {
 		// Top Floating Apple Minimalist Navigation Bar (replaces legacy left sidebar)
 		w.renderTopbar(c, tk)
 		w.renderSettingErrors(c)

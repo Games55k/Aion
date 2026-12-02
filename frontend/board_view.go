@@ -360,10 +360,16 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 		Drag(DragTaskPayload{TaskID: t.ID, FromStatus: t.Status})
 
 	if selected {
-		card.Border(2, tk.Primary)
+		card.InsetShadow(0, 0, 0, 2, tk.Primary)
 	}
-	if card.Dragging() {
+	if !c.Preferences().ReduceMotion && w.taskDetailMorphingID == t.ID {
+		card.Opacity(0)
+	} else if card.Dragging() {
 		card.Opacity(0.35)
+	}
+	if !w.detailModalOpen() && w.taskDetailRestoreFocusID == t.ID {
+		card.Focus(ui.FocusOptions{PreventScroll: true})
+		w.taskDetailRestoreFocusID = ""
 	}
 
 	// Context menu for right-click / keyboard menu key
@@ -399,10 +405,11 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 	}
 
 	actionClicked := false
+	var titleText ui.Element
 	card.Children(func() {
 		// Title Row
 		ui.Row(c).Gap(8).AlignItems(ui.Start).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
-			titleText := ui.Text(c, t.Title).FontSize(14).FontWeight(600).TextColor(tk.Text).Grow(1)
+			titleText = ui.Text(c, t.Title).FontSize(14).FontWeight(600).TextColor(tk.Text).Grow(1)
 			if t.Status == model.Done {
 				titleText.TextColor(tk.TextSecondary)
 			}
@@ -482,10 +489,15 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 			})
 		}
 
-		// Quick Move & Reorder Bar (minimalist card by default; revealed on card hover or selection)
+		// Quick Move & Reorder Bar (floating overlay on bottom edge so hover never causes layout shift)
 		if selected || card.Hovered() || card.Dragging() {
-			ui.Row(c).Padding(7, 0, 0, 0).Gap(6).AlignItems(ui.Center).Justify(ui.SpaceBetween).
-				AlignSelf(ui.Stretch).BorderWidth(1, 0, 0, 0).BorderColor(tk.FillTertiary).Children(func() {
+			bar := ui.Row(c.Key("card-quick-actions")).Absolute().Left(10).Right(10).Bottom(-4).
+				Height(24).Padding(0, 6).Gap(6).Radius(8).
+				Background(tk.BgElevated).Border(1, tk.BorderSecondary).
+				AlignItems(ui.Center).Justify(ui.SpaceBetween).ZIndex(2).
+				Transition(cardActionBarTransition)
+			tk.Elevate(bar, boxShadowTertiary)
+			bar.Children(func() {
 				// Move across columns
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					if t.Status != model.Planned {
@@ -527,7 +539,24 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 		}
 	})
 
-	if card.Clicked() && !actionClicked {
+	if cardRect := card.Bounds(); cardRect.W > 0 && cardRect.H > 0 {
+		w.recordTaskCardAnchor(t.ID, taskCardAnchor{
+			CardRect:      cardRect,
+			TitleRect:     titleText.Bounds(),
+			TitleFontSize: 14,
+			Radius:        16,
+			Page:          NavProjectBoard,
+		})
+	}
+
+	if !w.detailModalOpen() && (card.Shortcut(0, ui.KeyEnter) || card.Shortcut(0, ui.KeySpace)) {
+		w.pendingTaskOrigin = nil
+		w.pendingTaskOriginID = ""
+		w.SelectTaskFromKeyboard(t.ID)
+	} else if card.Clicked() && !actionClicked {
+		w.pendingTaskOrigin = nil
+		w.pendingTaskOriginID = ""
+		w.taskDetailOpenByKeyboard = false
 		w.SelectTask(t.ID)
 	}
 	return card

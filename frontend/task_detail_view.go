@@ -28,21 +28,356 @@ var markdownTools = []struct {
 	{Key: "link", Label: "链接", Snippet: "[链接文字](https://example.com)"},
 }
 
+type taskDetailMotionSnapshot struct {
+	TaskID        string
+	Title         string
+	Priority      model.Priority
+	DueDate       string
+	Tags          []string
+	SubtaskDone   int
+	SubtaskTotal  int
+	AttachmentCnt int
+	Done          bool
+	Origin        taskCardAnchor
+	HasOrigin     bool
+	FromKeyboard  bool
+}
+
+type taskDetailAnimState struct {
+	initialized      bool
+	activeID         string
+	shown            bool
+	closing          bool
+	measured         bool
+	measuredViewport ui.Rect
+	progress         float32
+	fade             float32
+	panelRect        ui.Rect
+	titleRect        ui.Rect
+	snapshot         taskDetailMotionSnapshot
+}
+
+func lerpFloat(a, b, t float32) float32 { return a + (b-a)*t }
+
+func clampUnit(v float32) float32 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func rectIntersects(a, b ui.Rect) bool {
+	if a.W <= 0 || a.H <= 0 {
+		return false
+	}
+	if b.W <= 0 || b.H <= 0 {
+		return true
+	}
+	return a.X+a.W > b.X && a.X < b.X+b.W && a.Y+a.H > b.Y && a.Y < b.Y+b.H
+}
+
+func clampRectToViewport(r, vp ui.Rect) ui.Rect {
+	if vp.W <= 0 || vp.H <= 0 {
+		return r
+	}
+	x0 := max(r.X, vp.X)
+	y0 := max(r.Y, vp.Y)
+	x1 := min(r.X+r.W, vp.X+vp.W)
+	y1 := min(r.Y+r.H, vp.Y+vp.H)
+	if x1 <= x0 || y1 <= y0 {
+		return r
+	}
+	return ui.Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
+}
+
+func (w *Workbench) buildTaskDetailSnapshot(t model.Task, origin taskCardAnchor, hasOrigin, fromKeyboard bool) taskDetailMotionSnapshot {
+	snap := taskDetailMotionSnapshot{
+		TaskID:       t.ID,
+		Origin:       origin,
+		HasOrigin:    hasOrigin,
+		FromKeyboard: fromKeyboard,
+	}
+	w.refreshTaskDetailSnapshot(&snap, t)
+	return snap
+}
+
+func (w *Workbench) refreshTaskDetailSnapshot(snap *taskDetailMotionSnapshot, t model.Task) {
+	title := strings.TrimSpace(w.editTitle)
+	if title == "" {
+		title = t.Title
+	}
+	snap.Title = title
+	snap.Priority = t.Priority
+	if p := model.Priority(w.editPriority); p != "" {
+		snap.Priority = p
+	}
+	snap.Done = t.Status == model.Done || w.editStatus == string(model.Done)
+	snap.DueDate = strings.TrimSpace(t.DueDate)
+	if !w.editDueDate.IsZero() {
+		snap.DueDate = w.editDueDate.Format("2006-01-02")
+	}
+	if len(w.editTags) > 0 {
+		snap.Tags = slices.Clone(w.editTags)
+	} else {
+		snap.Tags = slices.Clone(t.Tags)
+	}
+	subtasks := w.editSubtasks
+	if len(subtasks) == 0 {
+		subtasks = t.Subtasks
+	}
+	done := 0
+	for _, s := range subtasks {
+		if s.Done {
+			done++
+		}
+	}
+	snap.SubtaskDone = done
+	snap.SubtaskTotal = len(subtasks)
+	snap.AttachmentCnt = len(w.detailAttachments)
+	if snap.AttachmentCnt == 0 {
+		snap.AttachmentCnt = len(w.taskAttachments[t.ID])
+	}
+}
+
+func (w *Workbench) consumeTaskOpenOrigin(taskID string) (taskCardAnchor, bool) {
+	if w.pendingTaskOrigin != nil && w.pendingTaskOriginID == taskID {
+		a := *w.pendingTaskOrigin
+		w.pendingTaskOrigin = nil
+		w.pendingTaskOriginID = ""
+		if a.CardRect.W > 0 && a.CardRect.H > 0 {
+			return a, true
+		}
+	}
+	w.pendingTaskOrigin = nil
+	w.pendingTaskOriginID = ""
+	return w.taskCardAnchorFor(taskID, NavProjectBoard)
+}
+
+func resolveTaskDetailOrigin(snap taskDetailMotionSnapshot, toRect, viewport ui.Rect) (fromRect ui.Rect, fromRadius float32, hasCardOrigin bool) {
+	if snap.HasOrigin && rectIntersects(snap.Origin.CardRect, viewport) {
+		r := clampRectToViewport(snap.Origin.CardRect, viewport)
+		rad := snap.Origin.Radius
+		if rad <= 0 {
+			rad = 16
+		}
+		return r, rad, true
+	}
+	// Fallback when opened from command palette or scrolled off-screen: subtle near-panel origin.
+	w := max(toRect.W*0.94, 1)
+	h := max(toRect.H*0.96, 1)
+	x := toRect.X + (toRect.W - w) + 20
+	if viewport.W > 0 && x+w > viewport.X+viewport.W {
+		x = max(viewport.X, viewport.X+viewport.W-w)
+	}
+	y := toRect.Y + (toRect.H-h)/2
+	return ui.Rect{X: x, Y: y, W: w, H: h}, 20, false
+}
+
 func (w *Workbench) renderTaskDetailModal(c *ui.Context, tk *uiTokens) {
+	host := ui.Box(c.Key("task-detail-motion-host")).Absolute().Size(0, 0)
+	st := ui.Local(host, "anim", func() taskDetailAnimState { return taskDetailAnimState{} })
+
 	open := w.detailModalOpen()
-	if !open {
+	reduceMotion := c.Preferences().ReduceMotion
+	instant := c.Instant()
+	firstMount := !st.initialized
+	st.initialized = true
+
+	if open {
+		t := *w.detailTask
+		if !st.shown {
+			origin, hasOrigin := w.consumeTaskOpenOrigin(t.ID)
+			st.snapshot = w.buildTaskDetailSnapshot(t, origin, hasOrigin, w.taskDetailOpenByKeyboard)
+			w.taskDetailOpenByKeyboard = false
+			st.activeID = t.ID
+			st.shown = true
+			st.closing = false
+			if firstMount {
+				// Modal was already open before the view first mounted; settle immediately.
+				st.measured = true
+				host.Jump("detail-progress", 1)
+				host.Jump("detail-fade", 1)
+			} else {
+				st.measured = instant || reduceMotion
+				host.Jump("detail-progress", 0)
+				host.Jump("detail-fade", 0)
+			}
+		} else if st.activeID != t.ID {
+			origin, hasOrigin := w.consumeTaskOpenOrigin(t.ID)
+			st.snapshot = w.buildTaskDetailSnapshot(t, origin, hasOrigin, w.taskDetailOpenByKeyboard)
+			w.taskDetailOpenByKeyboard = false
+			st.activeID = t.ID
+			st.closing = false
+			st.measured = instant || reduceMotion || (st.panelRect.W > 0 && st.panelRect.H > 0 && st.measuredViewport == w.windowBounds)
+			host.Jump("detail-progress", 0)
+			if reduceMotion {
+				host.Jump("detail-fade", 0)
+			}
+		} else {
+			if st.closing {
+				// Interrupt closing mid-flight: reverse smoothly from current progress.
+				st.closing = false
+			}
+			w.refreshTaskDetailSnapshot(&st.snapshot, t)
+			if liveOrigin, ok := w.taskCardAnchorFor(t.ID, NavProjectBoard); ok {
+				st.snapshot.Origin = liveOrigin
+				st.snapshot.HasOrigin = true
+			}
+		}
+	} else {
+		if !st.shown {
+			w.taskDetailMorphingID = ""
+			return
+		}
+		if !st.closing {
+			st.closing = true
+			stillVisible := w.navPage == NavProjectBoard && slices.ContainsFunc(w.filteredTasks, func(t model.Task) bool {
+				return t.ID == st.activeID
+			})
+			if stillVisible {
+				if liveOrigin, ok := w.taskCardAnchorFor(st.activeID, NavProjectBoard); ok {
+					st.snapshot.Origin = liveOrigin
+					st.snapshot.HasOrigin = true
+				}
+			} else {
+				st.snapshot.HasOrigin = false
+			}
+		}
+	}
+
+	// On the very first non-instant, non-reduced-motion mount frame, let DialogBase lay out
+	// once invisibly to measure the exact resting panel & title rects before starting t: 0 -> 1.
+	measuring := !st.closing && !st.measured && !instant && !reduceMotion
+
+	target := float32(1)
+	progressDur := taskDetailOpenDuration
+	if st.snapshot.FromKeyboard {
+		progressDur = taskDetailKeyboardOpenDuration
+	}
+	if st.closing {
+		target = 0
+		progressDur = taskDetailCloseDuration
+	}
+
+	var progress, fade float32
+	if measuring {
+		progress = host.Jump("detail-progress", 0)
+		fade = host.Jump("detail-fade", 0)
+	} else {
+		progress = host.AnimateTo("detail-progress", target, ui.Animation{
+			Duration: progressDur,
+			Ease:     softEase,
+		})
+		fadeDur := reducedMotionFadeDuration
+		fadeEase := easeOut
+		if !reduceMotion {
+			fadeDur = progressDur
+			fadeEase = softEase
+		}
+		fade = host.AnimateTo("detail-fade", target, ui.Animation{
+			Duration:  fadeDur,
+			Ease:      fadeEase,
+			NonMotion: true,
+		})
+	}
+	st.progress = progress
+	st.fade = fade
+
+	if st.closing {
+		done := (!reduceMotion && progress <= 0.001) || (reduceMotion && fade <= 0.001)
+		if done {
+			*st = taskDetailAnimState{initialized: true}
+			w.taskDetailMorphingID = ""
+			c.Invalidate()
+			return
+		}
+	}
+
+	animating := !reduceMotion && !instant && !measuring && ((st.closing && progress > 0.001) || (!st.closing && progress < 0.999))
+	if animating && st.snapshot.HasOrigin && rectIntersects(st.snapshot.Origin.CardRect, w.windowBounds) {
+		w.taskDetailMorphingID = st.activeID
+	} else {
+		w.taskDetailMorphingID = ""
+	}
+
+	if st.closing {
+		w.renderClosingTaskDetailOverlay(c, tk, st, progress, fade, reduceMotion)
 		return
 	}
+
 	t := *w.detailTask
 	deleting := w.deletingTaskID == t.ID
 
 	var panelDismissed bool
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Padding(20).Background(ui.RGBA(24, 24, 24, 0.24)).Justify(ui.End).AlignItems(ui.Stretch)
+	dialogOpen := true
+	ui.DialogBase(c.Key("task-detail-dialog"), &dialogOpen, func(backdrop, panel ui.Element) {
+		dimAlpha := progress
+		if reduceMotion {
+			dimAlpha = fade
+		}
+		if measuring {
+			dimAlpha = 0
+		}
+		backdrop.Padding(20).Background(ui.RGBA(24, 24, 24, 0.24*dimAlpha)).Justify(ui.End).AlignItems(ui.Stretch)
 		panel.Width(580).MaxWidthPercent(100).MaxHeightPercent(100).Radius(24).Clip().
-			Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize).
+			TextColor(tk.Text).FontSize(tk.FontSize).
 			Label("任务详情弹窗")
-		tk.Elevate(panel, boxShadow)
+
+		if !animating {
+			if b := panel.Bounds(); b.W > 0 && b.H > 0 {
+				st.panelRect = b
+				st.measuredViewport = w.windowBounds
+				if measuring {
+					st.measured = true
+					c.Invalidate()
+				}
+			} else if measuring {
+				c.Invalidate()
+			}
+		}
+
+		toRect := st.panelRect
+		if toRect.W <= 0 || toRect.H <= 0 {
+			vp := w.windowBounds
+			if vp.W <= 0 || vp.H <= 0 {
+				vp = ui.Rect{W: 1320, H: 840}
+			}
+			pw := min(float32(580), max(vp.W-40, 1))
+			ph := max(vp.H-40, 1)
+			toRect = ui.Rect{X: vp.X + vp.W - 20 - pw, Y: vp.Y + 20, W: pw, H: ph}
+		}
+
+		fromRect, fromRadius, hasCardOrigin := resolveTaskDetailOrigin(st.snapshot, toRect, w.windowBounds)
+		curRect := lerpRect(fromRect, toRect, progress)
+		curRadius := lerpFloat(fromRadius, 24, progress)
+		sx := max(curRect.W/max(toRect.W, 1), 0.01)
+		sy := max(curRect.H/max(toRect.H, 1), 0.01)
+		dx := curRect.X - toRect.X
+		dy := curRect.Y - toRect.Y
+
+		cardMetaAlpha := clampUnit(1 - progress/0.30)
+		bodyAlpha := clampUnit((progress - 0.55) / 0.40)
+
+		switch {
+		case measuring:
+			panel.Background(tk.BgElevated).Opacity(0)
+		case reduceMotion:
+			panel.Background(tk.BgElevated).Opacity(fade)
+			tk.Elevate(panel, boxShadow)
+		case animating:
+			panel.Background(ui.Transparent).
+				TransformOrigin(0, 0).Scale(sx, sy).Translate(dx, dy).Radius(curRadius)
+			shellRect, shellRadius, shellStrength := curRect, curRadius, progress
+			backdrop.Draw(func(p *ui.Painter, _ ui.Rect) {
+				paintElevatedSurface(p, tk, shellRect, shellRadius, boxShadow, shellStrength)
+			})
+		default:
+			panel.Background(tk.BgElevated)
+			tk.Elevate(panel, boxShadow)
+		}
 
 		if panel.Dismissed() {
 			panelDismissed = true
@@ -54,247 +389,442 @@ func (w *Workbench) renderTaskDetailModal(c *ui.Context, tk *uiTokens) {
 		}
 
 		panel.Children(func() {
-			// 1. Top Header Bar: Save status + Delete + Close (zero bottom divider clutter)
-			ui.Row(c).Padding(20, 24, 12, 24).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).
-				AlignSelf(ui.Stretch).Shrink(0).Children(func() {
-				// Save status indicator
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
-					if deleting {
-						ui.Text(c, "正在移入回收站…").FontSize(12).TextColor(tk.TextSecondary)
-						return
-					}
-					switch w.saveState {
-					case "saving":
-						ui.Text(c, "正在保存…").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
-					case "validation_error":
-						ui.Icon(c, iconTriangleAlert()).FontSize(14).TextColor(tk.Warning)
-						ui.Text(c, w.saveErr).FontSize(12).TextColor(tk.Warning).SingleLine()
-						if uiButton(c, "放弃修改", buttonProps{
-							Variant: buttonDefault,
-							Size:    sizeSmall,
-						}).Clicked() {
-							w.DiscardSelectedTaskDraft()
-						}
-					case "error":
-						ui.Icon(c, iconCircleX()).FontSize(14).TextColor(tk.Error)
-						ui.Text(c, "保存失败: "+w.saveErr).FontSize(12).TextColor(tk.Error).SingleLine()
-						if uiButton(c, "重试保存", buttonProps{
-							Variant: buttonDefault,
-							Size:    sizeSmall,
-						}).Clicked() {
-							_ = w.SaveSelectedTask()
-						}
-						if uiButton(c, "放弃修改", buttonProps{
-							Variant: buttonDefault,
-							Size:    sizeSmall,
-						}).Clicked() {
-							w.DiscardSelectedTaskDraft()
-						}
-					default:
-						ui.Icon(c, iconCircleCheck()).FontSize(14).TextColor(tk.Success)
-						saveText := "已自动保存"
-						if !w.lastSavedAt.IsZero() {
-							saveText = "已自动保存 · " + w.lastSavedAt.Local().Format("15:04:05")
-						}
-						ui.Text(c, saveText).FontSize(12).TextColor(tk.TextSecondary).SingleLine()
-					}
-				})
-
-				// Delete & Close Buttons
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-					if uiButton(c, "移入回收站", buttonProps{
-						Variant: buttonDefault,
-						Size:    sizeSmall,
-						Danger:  true,
-					}).Disabled(deleting).Label("将任务移入回收站").Clicked() {
-						w.SoftDeleteTask(t.ID)
-						return
-					}
-					if uiActionIcon(c, iconX(), actionIconProps{
-						Title: "关闭详情弹窗",
-					}).Clicked() {
-						w.ClearSelectedTask()
-					}
-				})
-			})
-			if deleting || w.detailTask == nil {
-				return
+			contentWrap := ui.Column(c.Key("detail-content-wrap")).FillWidth().Shrink(1).MaxHeightPercent(100)
+			if animating {
+				contentWrap.TransformOrigin(0, 0).Scale(1/sx, 1/sy)
 			}
+			contentWrap.Children(func() {
+				bodyCol := ui.Column(c.Key("detail-body-col")).FillWidth().Shrink(1).MaxHeightPercent(100)
+				if animating {
+					bodyCol.Opacity(bodyAlpha)
+				}
+				bodyCol.Children(func() {
+					// 1. Top Header Bar: Save status + Delete + Close (zero bottom divider clutter)
+					ui.Row(c).Padding(20, 24, 12, 24).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).
+						AlignSelf(ui.Stretch).Shrink(0).Children(func() {
+						// Save status indicator
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+							if deleting {
+								ui.Text(c, "正在移入回收站…").FontSize(12).TextColor(tk.TextSecondary)
+								return
+							}
+							switch w.saveState {
+							case "saving":
+								ui.Text(c, "正在保存…").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
+							case "validation_error":
+								ui.Icon(c, iconTriangleAlert()).FontSize(14).TextColor(tk.Warning)
+								ui.Text(c, w.saveErr).FontSize(12).TextColor(tk.Warning).SingleLine()
+								if uiButton(c, "放弃修改", buttonProps{
+									Variant: buttonDefault,
+									Size:    sizeSmall,
+								}).Clicked() {
+									w.DiscardSelectedTaskDraft()
+								}
+							case "error":
+								ui.Icon(c, iconCircleX()).FontSize(14).TextColor(tk.Error)
+								ui.Text(c, "保存失败: "+w.saveErr).FontSize(12).TextColor(tk.Error).SingleLine()
+								if uiButton(c, "重试保存", buttonProps{
+									Variant: buttonDefault,
+									Size:    sizeSmall,
+								}).Clicked() {
+									_ = w.SaveSelectedTask()
+								}
+								if uiButton(c, "放弃修改", buttonProps{
+									Variant: buttonDefault,
+									Size:    sizeSmall,
+								}).Clicked() {
+									w.DiscardSelectedTaskDraft()
+								}
+							default:
+								ui.Icon(c, iconCircleCheck()).FontSize(14).TextColor(tk.Success)
+								saveText := "已自动保存"
+								if !w.lastSavedAt.IsZero() {
+									saveText = "已自动保存 · " + w.lastSavedAt.Local().Format("15:04:05")
+								}
+								ui.Text(c, saveText).FontSize(12).TextColor(tk.TextSecondary).SingleLine()
+							}
+						})
 
-			// 2. Scrollable Detail Body
-			ui.Scroll(c.Key("detail-scroll-" + t.ID)).Shrink(1).AlignSelf(ui.Stretch).Children(func() {
-				ui.Column(c).Padding(16, 18, 20, 18).Gap(18).AlignSelf(ui.Stretch).Children(func() {
-					// Background Operation Banner
-					if w.IsBusy() {
-						ui.Row(c.Key("detail-busy-banner")).Padding(12, 16).Gap(12).Radius(12).
-							Background(tk.PrimaryFillQuaternary).
-							AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
-							ui.Text(c, w.BusyLabel()).FontSize(12).TextColor(tk.Text).Grow(1).SingleLine()
-							if uiButton(c, "取消操作", buttonProps{
+						// Delete & Close Buttons
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+							if uiButton(c, "移入回收站", buttonProps{
 								Variant: buttonDefault,
 								Size:    sizeSmall,
+								Danger:  true,
+							}).Disabled(deleting).Label("将任务移入回收站").Clicked() {
+								w.SoftDeleteTask(t.ID)
+								return
+							}
+							if uiActionIcon(c, iconX(), actionIconProps{
+								Title: "关闭详情弹窗",
 							}).Clicked() {
-								w.CancelBusyTask()
-							}
-						})
-					}
-
-					if w.attachmentOpenTaskID == t.ID && w.attachmentOpenErr != "" {
-						uiAlert(c.Key("attachment-open-error"), "附件打开失败", alertProps{Type: alertError, Description: w.attachmentOpenErr})
-					}
-					if w.attachmentExportTaskID == t.ID && w.attachmentExportErr != "" {
-						uiAlert(c.Key("attachment-export-error"), "附件导出失败", alertProps{Type: alertError, Description: w.attachmentExportErr})
-					}
-
-					// Validation Alert Banner if title is empty
-					if w.saveState == "validation_error" {
-						uiAlert(c.Key("detail-validation-alert"), "任务标题不能为空，请输入有效标题以完成自动保存，或点击顶部“放弃修改”恢复原内容", alertProps{
-							Type: alertWarning,
-						})
-					}
-
-					// Section A: Task Title
-					ui.Column(c.Key("detail-sec-title")).Gap(6).AlignSelf(ui.Stretch).Children(func() {
-						ui.Text(c, "任务标题").FontSize(12).FontWeight(600).TextColor(tk.TextTertiary)
-						beforeTitle := w.editTitle
-						uiInput(c.Key("detail-title-"+t.ID), &w.editTitle, inputProps{
-							Placeholder: "输入任务标题（必填）",
-							Size:        sizeLarge,
-							Invalid:     strings.TrimSpace(w.editTitle) == "",
-						}).Label("任务详情标题")
-						if w.editTitle != beforeTitle {
-							w.dirty = true
-							_ = w.SaveSelectedTask()
-						}
-					})
-
-					// Section B: Status, Priority, Due Date
-					ui.Row(c.Key("detail-sec-meta")).Gap(10).AlignItems(ui.Start).AlignSelf(ui.Stretch).Children(func() {
-						// Status
-						ui.Column(c).Gap(6).Grow(1).Basis(0).Children(func() {
-							ui.Text(c, "状态").FontSize(12).FontWeight(600).TextColor(tk.TextTertiary)
-							beforeStatus := w.editStatus
-							uiSelect(c.Key("detail-status-"+t.ID), &w.editStatus, selectProps{
-								Size:    sizeSmall,
-								Options: taskStatusOptions,
-							}).Label("任务详情状态")
-							if w.editStatus != beforeStatus {
-								w.dirty = true
-								_ = w.SaveSelectedTask()
-							}
-						})
-
-						// Priority
-						ui.Column(c).Gap(6).Grow(1).Basis(0).Children(func() {
-							ui.Text(c, "优先级").FontSize(12).FontWeight(600).TextColor(tk.TextTertiary)
-							beforePriority := w.editPriority
-							uiSelect(c.Key("detail-priority-"+t.ID), &w.editPriority, selectProps{
-								Size:    sizeSmall,
-								Options: taskPriorityOptions,
-							}).Label("任务详情优先级")
-							if w.editPriority != beforePriority {
-								w.dirty = true
-								_ = w.SaveSelectedTask()
-							}
-						})
-
-						// Due Date
-						ui.Column(c).Gap(6).Grow(1).Basis(0).Children(func() {
-							ui.Text(c, "截止日期").FontSize(12).FontWeight(600).TextColor(tk.TextTertiary)
-							beforeDue := w.editDueDate
-							uiDatePicker(c.Key("detail-due-"+t.ID), &w.editDueDate, datePickerProps{
-								Placeholder: "未设置截止日期",
-								AllowClear:  true,
-								Size:        sizeSmall,
-							}).Label("任务详情截止日期")
-							if !w.editDueDate.Equal(beforeDue) {
-								w.dirty = true
-								_ = w.SaveSelectedTask()
+								w.ClearSelectedTask()
 							}
 						})
 					})
+					if deleting || w.detailTask == nil {
+						return
+					}
 
-					// Section C: Tags
-					ui.Column(c.Key("detail-sec-tags")).Gap(8).AlignSelf(ui.Stretch).Children(func() {
-						ui.Text(c, "分类标签").FontSize(12).FontWeight(600).TextColor(tk.TextTertiary)
-						ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
-							// Structural edits run after the pass: deleting rows
-							// mid-render re-renders a row in the same frame and can
-							// panic the renderer on a duplicate key.
-							removeTagAt := -1
-							for i, tag := range w.editTags {
-								idx := i
-								tagVal := tag
-								ui.Row(c.Key("edit-tag-"+tagVal)).Gap(4).Padding(2, 8).Radius(tk.BorderRadiusSM).
-									Background(tk.FillTertiary).AlignItems(ui.Center).Children(func() {
-									ui.Text(c, "#"+tagVal).FontSize(12).TextColor(tk.Text).SingleLine()
-									rmBtn := ui.ButtonBase(c).Size(14, 14).Radius(7).Center().
-										Cursor(ui.CursorPointer).TextColor(tk.TextTertiary).
-										Label("移除标签 " + tagVal)
-									rmBtn.Children(func() { ui.Icon(c, iconX()).FontSize(11) })
-									if rmBtn.Clicked() {
-										removeTagAt = idx
-									}
-								})
-							}
-							if removeTagAt >= 0 && removeTagAt < len(w.editTags) {
-								w.editTags = slices.Delete(w.editTags, removeTagAt, removeTagAt+1)
-								_ = w.SaveSelectedTask()
-							}
-
-							// Add Tag Input + Button
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Box(c).Width(150).Children(func() {
-									inp := uiInput(c.Key("new-tag-"+t.ID), &w.newTagInput, inputProps{
-										Placeholder: "+ 添加新标签...",
-										Size:        sizeSmall,
-									}).Label("添加标签输入框")
-									if inp.Submitted() {
-										w.addTagFromInput()
-									}
-								})
-								if strings.TrimSpace(w.newTagInput) != "" {
-									if uiButton(c, "添加标签", buttonProps{
+					// 2. Scrollable Detail Body
+					ui.Scroll(c.Key("detail-scroll-" + t.ID)).Shrink(1).AlignSelf(ui.Stretch).Children(func() {
+						ui.Column(c).Padding(16, 18, 20, 18).Gap(18).AlignSelf(ui.Stretch).Children(func() {
+							// Background Operation Banner
+							if w.IsBusy() {
+								ui.Row(c.Key("detail-busy-banner")).Padding(12, 16).Gap(12).Radius(12).
+									Background(tk.PrimaryFillQuaternary).
+									AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
+									ui.Text(c, w.BusyLabel()).FontSize(12).TextColor(tk.Text).Grow(1).SingleLine()
+									if uiButton(c, "取消操作", buttonProps{
 										Variant: buttonDefault,
 										Size:    sizeSmall,
 									}).Clicked() {
-										w.addTagFromInput()
+										w.CancelBusyTask()
 									}
+								})
+							}
+
+							if w.attachmentOpenTaskID == t.ID && w.attachmentOpenErr != "" {
+								uiAlert(c.Key("attachment-open-error"), "附件打开失败", alertProps{Type: alertError, Description: w.attachmentOpenErr})
+							}
+							if w.attachmentExportTaskID == t.ID && w.attachmentExportErr != "" {
+								uiAlert(c.Key("attachment-export-error"), "附件导出失败", alertProps{Type: alertError, Description: w.attachmentExportErr})
+							}
+
+							// Validation Alert Banner if title is empty
+							if w.saveState == "validation_error" {
+								uiAlert(c.Key("detail-validation-alert"), "任务标题不能为空，请输入有效标题以完成自动保存，或点击顶部“放弃修改”恢复原内容", alertProps{
+									Type: alertWarning,
+								})
+							}
+
+							// Section A: Task Title
+							ui.Column(c.Key("detail-sec-title")).Gap(6).AlignSelf(ui.Stretch).Children(func() {
+								ui.Text(c, "任务标题").FontSize(12).FontWeight(600).TextColor(tk.TextTertiary)
+								beforeTitle := w.editTitle
+								titleInp := uiInput(c.Key("detail-title-"+t.ID), &w.editTitle, inputProps{
+									Placeholder: "输入任务标题（必填）",
+									Size:        sizeLarge,
+									Invalid:     strings.TrimSpace(w.editTitle) == "",
+								}).Label("任务详情标题")
+								if animating && hasCardOrigin {
+									titleInp.Opacity(0)
+								}
+								if !animating {
+									if tb := titleInp.Bounds(); tb.W > 0 && tb.H > 0 {
+										st.titleRect = ui.Rect{X: tb.X, Y: tb.Y + max((tb.H-20)/2, 0), W: tb.W, H: 20}
+									}
+								}
+								if w.taskDetailFocusTitle && !deleting {
+									titleInp.Focus()
+									w.taskDetailFocusTitle = false
+								}
+								if w.editTitle != beforeTitle {
+									w.dirty = true
+									_ = w.SaveSelectedTask()
+								}
+							})
+
+							// Section B: Status, Priority, Due Date
+							ui.Row(c.Key("detail-sec-meta")).Gap(10).AlignItems(ui.Start).AlignSelf(ui.Stretch).Children(func() {
+								// Status
+								ui.Column(c).Gap(6).Grow(1).Basis(0).Children(func() {
+									ui.Text(c, "状态").FontSize(12).FontWeight(600).TextColor(tk.TextTertiary)
+									beforeStatus := w.editStatus
+									uiSelect(c.Key("detail-status-"+t.ID), &w.editStatus, selectProps{
+										Size:    sizeSmall,
+										Options: taskStatusOptions,
+									}).Label("任务详情状态")
+									if w.editStatus != beforeStatus {
+										w.dirty = true
+										_ = w.SaveSelectedTask()
+									}
+								})
+
+								// Priority
+								ui.Column(c).Gap(6).Grow(1).Basis(0).Children(func() {
+									ui.Text(c, "优先级").FontSize(12).FontWeight(600).TextColor(tk.TextTertiary)
+									beforePriority := w.editPriority
+									uiSelect(c.Key("detail-priority-"+t.ID), &w.editPriority, selectProps{
+										Size:    sizeSmall,
+										Options: taskPriorityOptions,
+									}).Label("任务详情优先级")
+									if w.editPriority != beforePriority {
+										w.dirty = true
+										_ = w.SaveSelectedTask()
+									}
+								})
+
+								// Due Date
+								ui.Column(c).Gap(6).Grow(1).Basis(0).Children(func() {
+									ui.Text(c, "截止日期").FontSize(12).FontWeight(600).TextColor(tk.TextTertiary)
+									beforeDue := w.editDueDate
+									uiDatePicker(c.Key("detail-due-"+t.ID), &w.editDueDate, datePickerProps{
+										Placeholder: "未设置截止日期",
+										AllowClear:  true,
+										Size:        sizeSmall,
+									}).Label("任务详情截止日期")
+									if !w.editDueDate.Equal(beforeDue) {
+										w.dirty = true
+										_ = w.SaveSelectedTask()
+									}
+								})
+							})
+
+							// Section C: Tags
+							ui.Column(c.Key("detail-sec-tags")).Gap(8).AlignSelf(ui.Stretch).Children(func() {
+								ui.Text(c, "分类标签").FontSize(12).FontWeight(600).TextColor(tk.TextTertiary)
+								ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
+									// Structural edits run after the pass: deleting rows
+									// mid-render re-renders a row in the same frame and can
+									// panic the renderer on a duplicate key.
+									removeTagAt := -1
+									for i, tag := range w.editTags {
+										idx := i
+										tagVal := tag
+										ui.Row(c.Key("edit-tag-"+tagVal)).Gap(4).Padding(2, 8).Radius(tk.BorderRadiusSM).
+											Background(tk.FillTertiary).AlignItems(ui.Center).Children(func() {
+											ui.Text(c, "#"+tagVal).FontSize(12).TextColor(tk.Text).SingleLine()
+											rmBtn := ui.ButtonBase(c).Size(14, 14).Radius(7).Center().
+												Cursor(ui.CursorPointer).TextColor(tk.TextTertiary).
+												Label("移除标签 " + tagVal)
+											rmBtn.Children(func() { ui.Icon(c, iconX()).FontSize(11) })
+											if rmBtn.Clicked() {
+												removeTagAt = idx
+											}
+										})
+									}
+									if removeTagAt >= 0 && removeTagAt < len(w.editTags) {
+										w.editTags = slices.Delete(w.editTags, removeTagAt, removeTagAt+1)
+										_ = w.SaveSelectedTask()
+									}
+
+									// Add Tag Input + Button
+									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+										ui.Box(c).Width(150).Children(func() {
+											inp := uiInput(c.Key("new-tag-"+t.ID), &w.newTagInput, inputProps{
+												Placeholder: "+ 添加新标签...",
+												Size:        sizeSmall,
+											}).Label("添加标签输入框")
+											if inp.Submitted() {
+												w.addTagFromInput()
+											}
+										})
+										if strings.TrimSpace(w.newTagInput) != "" {
+											if uiButton(c, "添加标签", buttonProps{
+												Variant: buttonDefault,
+												Size:    sizeSmall,
+											}).Clicked() {
+												w.addTagFromInput()
+											}
+										}
+									})
+								})
+							})
+
+							// Section D: Markdown Description Editor & Preview
+							w.renderMarkdownSection(c, tk, t)
+
+							// Section E: Subtask List
+							w.renderSubtasksSection(c, tk, t)
+
+							// Section F: Local Attachments
+							w.renderAttachmentsSection(c, tk)
+
+							// Section G: Metadata Timestamps (Created / Updated / Completed)
+							ui.Row(c.Key("detail-sec-timestamps")).Padding(8, 0, 0, 0).Gap(12).Wrap().AlignItems(ui.Center).
+								AlignSelf(ui.Stretch).Children(func() {
+								ui.Text(c, "创建于 "+t.CreatedAt.Local().Format("2006-01-02 15:04")).
+									Font("monospace").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
+								ui.Text(c, "·").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
+								ui.Text(c, "更新于 "+t.UpdatedAt.Local().Format("2006-01-02 15:04")).
+									Font("monospace").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
+								if t.CompletedAt != nil {
+									ui.Text(c, "·").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
+									ui.Text(c, "完成于 "+t.CompletedAt.Local().Format("2006-01-02 15:04")).
+										Font("monospace").FontSize(12).FontWeight(500).TextColor(tk.Primary).SingleLine()
 								}
 							})
 						})
 					})
-
-					// Section D: Markdown Description Editor & Preview
-					w.renderMarkdownSection(c, tk, t)
-
-					// Section E: Subtask List
-					w.renderSubtasksSection(c, tk, t)
-
-					// Section F: Local Attachments
-					w.renderAttachmentsSection(c, tk)
-
-					// Section G: Metadata Timestamps (Created / Updated / Completed)
-					ui.Row(c.Key("detail-sec-timestamps")).Padding(8, 0, 0, 0).Gap(12).Wrap().AlignItems(ui.Center).
-						AlignSelf(ui.Stretch).Children(func() {
-						ui.Text(c, "创建于 "+t.CreatedAt.Local().Format("2006-01-02 15:04")).
-							Font("monospace").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
-						ui.Text(c, "·").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
-						ui.Text(c, "更新于 "+t.UpdatedAt.Local().Format("2006-01-02 15:04")).
-							Font("monospace").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
-						if t.CompletedAt != nil {
-							ui.Text(c, "·").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
-							ui.Text(c, "完成于 "+t.CompletedAt.Local().Format("2006-01-02 15:04")).
-								Font("monospace").FontSize(12).FontWeight(500).TextColor(tk.Primary).SingleLine()
-						}
-					})
 				})
+				if animating && hasCardOrigin {
+					renderTaskDetailSharedLayers(c, tk, st.snapshot, fromRect, toRect, st.titleRect, progress, cardMetaAlpha)
+				}
 			})
 		})
 	})
 	if panelDismissed {
 		w.ClearSelectedTask()
+		if !w.detailModalOpen() {
+			c.Invalidate()
+		}
 	}
+}
+
+func renderTaskDetailSharedLayers(c *ui.Context, tk *uiTokens, snap taskDetailMotionSnapshot, fromRect, toRect, measuredTitle ui.Rect, progress, cardMetaAlpha float32) {
+	// 1. Origin-only card metadata fades out in the first 30% of progress.
+	if cardMetaAlpha > 0.001 && snap.Origin.Page == NavProjectBoard {
+		metaTop := float32(52)
+		if snap.Origin.TitleRect.H > 0 && snap.Origin.TitleRect.Y >= fromRect.Y {
+			metaTop = (snap.Origin.TitleRect.Y - fromRect.Y) + snap.Origin.TitleRect.H + 12
+		}
+		metaW := max(fromRect.W-40, 40)
+		ui.Column(c.Key("detail-morph-card-meta")).Absolute().Left(20).Top(metaTop).Width(metaW).Gap(12).
+			Opacity(cardMetaAlpha).IgnoreInput(true).AccessHidden(true).Children(func() {
+			ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
+				pLabel, pFg, pBg, _ := priorityPillSpec(tk, snap.Priority)
+				ui.Row(c).Height(24).PaddingX(8).Gap(4).Radius(8).AlignItems(ui.Center).
+					Background(pBg).TextColor(pFg).FontSize(13).FontWeight(500).Children(func() {
+					ui.Text(c, pLabel).SingleLine()
+					ui.Icon(c, iconChevronDown()).FontSize(10).TextColor(pFg.Alpha(0.75))
+				})
+				for _, tag := range snap.Tags {
+					uiTag(c.Key("morph-tag-"+tag), "#"+tag, tagProps{
+						Size:    sizeSmall,
+						Variant: tagOutlined,
+					})
+				}
+			})
+			if snap.DueDate != "" || snap.SubtaskTotal > 0 || snap.AttachmentCnt > 0 {
+				ui.Row(c).Gap(12).Wrap().AlignItems(ui.Center).AlignSelf(ui.Stretch).
+					Padding(4, 0, 0, 0).Children(func() {
+					if snap.DueDate != "" {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, iconCalendar()).FontSize(12).TextColor(tk.TextTertiary)
+							ui.Text(c, snap.DueDate).FontSize(11).FontFeatures("tnum").TextColor(tk.TextSecondary).SingleLine()
+						})
+					}
+					if snap.SubtaskTotal > 0 {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, iconSquareCheckBig()).FontSize(12).TextColor(tk.TextTertiary)
+							ui.Text(c, fmt.Sprintf("%d/%d", snap.SubtaskDone, snap.SubtaskTotal)).
+								FontSize(11).FontFeatures("tnum").TextColor(tk.TextSecondary).SingleLine()
+						})
+					}
+					if snap.AttachmentCnt > 0 {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, iconPaperclip()).FontSize(12).TextColor(tk.TextTertiary)
+							ui.Text(c, fmt.Sprint(snap.AttachmentCnt)).
+								FontSize(11).FontFeatures("tnum").TextColor(tk.TextSecondary).SingleLine()
+						})
+					}
+				})
+			}
+		})
+	}
+
+	// 2. Single shared title element scaling directly between card and detail title (no duplicate crossfade).
+	titleStr := snap.Title
+	if titleStr == "" {
+		return
+	}
+	fromTitle := snap.Origin.TitleRect
+	if fromTitle.W <= 0 || fromTitle.H <= 0 {
+		fromTitle = ui.Rect{X: fromRect.X + 20, Y: fromRect.Y + 20, W: max(fromRect.W-40, 40), H: 20}
+	}
+	toTitle := measuredTitle
+	if toTitle.W <= 0 || toTitle.H <= 0 {
+		toTitle = ui.Rect{X: toRect.X + 30, Y: toRect.Y + 104, W: max(toRect.W-60, 40), H: 22}
+	}
+	fromFont := snap.Origin.TitleFontSize
+	if fromFont <= 0 {
+		fromFont = 14
+	}
+	const toFont float32 = 16
+	titleScale := lerpFloat(fromFont/toFont, 1, progress)
+	tx := lerpFloat(fromTitle.X-fromRect.X, toTitle.X-toRect.X, progress)
+	ty := lerpFloat(fromTitle.Y-fromRect.Y, toTitle.Y-toRect.Y, progress)
+	titleW := max(lerpFloat(fromTitle.W/max(fromFont/toFont, 0.5), toTitle.W, progress), 40)
+
+	titleColor := tk.Text
+	if snap.Done && progress < 0.5 {
+		titleColor = tk.TextSecondary
+	}
+	ui.Text(c.Key("detail-shared-title"), titleStr).
+		Absolute().Left(0).Top(0).Width(titleW).
+		FontSize(toFont).FontWeight(600).TextColor(titleColor).SingleLine().
+		TransformOrigin(0, 0).Scale(titleScale, titleScale).Translate(tx, ty).
+		IgnoreInput(true).AccessHidden(true)
+}
+
+func (w *Workbench) renderClosingTaskDetailOverlay(c *ui.Context, tk *uiTokens, st *taskDetailAnimState, progress, fade float32, reduceMotion bool) {
+	toRect := st.panelRect
+	if toRect.W <= 0 || toRect.H <= 0 {
+		vp := w.windowBounds
+		if vp.W <= 0 || vp.H <= 0 {
+			vp = ui.Rect{W: 1320, H: 840}
+		}
+		pw := min(float32(580), max(vp.W-40, 1))
+		ph := max(vp.H-40, 1)
+		toRect = ui.Rect{X: vp.X + vp.W - 20 - pw, Y: vp.Y + 20, W: pw, H: ph}
+	}
+
+	dimAlpha := progress
+	if reduceMotion {
+		dimAlpha = fade
+	}
+
+	ui.Overlay(c, func() {
+		back := ui.Box(c.Key("task-detail-closing-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+			Background(ui.RGBA(24, 24, 24, 0.24*dimAlpha)).
+			IgnoreInput(true).AccessHidden(true)
+
+		if reduceMotion {
+			back.Children(func() {
+				shell := ui.Column(c.Key("task-detail-closing-panel")).Absolute().
+					Left(toRect.X).Top(toRect.Y).Width(toRect.W).Height(toRect.H).
+					Radius(24).Clip().Background(tk.BgElevated).Opacity(fade).
+					IgnoreInput(true).AccessHidden(true)
+				tk.Elevate(shell, boxShadow)
+				shell.Children(func() {
+					if st.snapshot.Title != "" {
+						ui.Column(c).Padding(76, 30, 20, 30).Children(func() {
+							ui.Text(c, st.snapshot.Title).FontSize(16).FontWeight(600).TextColor(tk.Text).SingleLine()
+						})
+					}
+				})
+			})
+			return
+		}
+
+		fromRect, fromRadius, hasCardOrigin := resolveTaskDetailOrigin(st.snapshot, toRect, w.windowBounds)
+		curRect := lerpRect(fromRect, toRect, progress)
+		curRadius := lerpFloat(fromRadius, 24, progress)
+		sx := max(curRect.W/max(toRect.W, 1), 0.01)
+		sy := max(curRect.H/max(toRect.H, 1), 0.01)
+		dx := curRect.X - toRect.X
+		dy := curRect.Y - toRect.Y
+		cardMetaAlpha := clampUnit(1 - progress/0.30)
+
+		shellRect, shellRadius, shellStrength := curRect, curRadius, progress
+		back.Draw(func(p *ui.Painter, _ ui.Rect) {
+			paintElevatedSurface(p, tk, shellRect, shellRadius, boxShadow, shellStrength)
+		})
+
+		back.Children(func() {
+			shell := ui.Box(c.Key("task-detail-closing-shell")).Absolute().
+				Left(toRect.X).Top(toRect.Y).Width(toRect.W).Height(toRect.H).
+				Radius(curRadius).Clip().
+				TransformOrigin(0, 0).Scale(sx, sy).Translate(dx, dy).
+				IgnoreInput(true).AccessHidden(true)
+			shell.Children(func() {
+				wrap := ui.Box(c.Key("task-detail-closing-wrap")).Fill().
+					TransformOrigin(0, 0).Scale(1/sx, 1/sy).
+					IgnoreInput(true).AccessHidden(true)
+				wrap.Children(func() {
+					if hasCardOrigin {
+						renderTaskDetailSharedLayers(c, tk, st.snapshot, fromRect, toRect, st.titleRect, progress, cardMetaAlpha)
+					} else if st.snapshot.Title != "" {
+						bodyAlpha := clampUnit((progress - 0.35) / 0.55)
+						ui.Column(c).Padding(76, 30, 20, 30).Opacity(bodyAlpha).Children(func() {
+							ui.Text(c, st.snapshot.Title).FontSize(16).FontWeight(600).TextColor(tk.Text).SingleLine()
+						})
+					}
+				})
+			})
+		})
+	})
 }
 
 func (w *Workbench) addTagFromInput() {
