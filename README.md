@@ -5,7 +5,7 @@
 <h1 align="center">Aion</h1>
 
 <p align="center">
-  轻量、纯原生的 macOS / Windows 本地项目与求职投递管理工具。
+  适用于 macOS 和 Windows 的本地项目与求职管理工具，使用 Go 和 MyGo 编写。
 </p>
 
 <p align="center">
@@ -16,33 +16,33 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshot.png" alt="按状态分组卡片的 Aion 三列看板" />
+  <img src="assets/screenshot.png" alt="按状态分列显示任务卡片的 Aion 看板界面" />
 </p>
 
-Aion（读作 `EYE-on`，源自古希腊语 αἰών，意为“生命、时代与永恒”）帮你把日常项目、任务拆解、本地资料与求职投递记录收敛在同一处。所有数据 100% 存储在你的本地设备，无需注册账号，不依赖云服务，断网环境下依然拥有毫秒级响应。
+Aion 读作 `EYE-on`，源自古希腊语 αἰών，意为生命、时代和永恒。它把项目、任务、本地附件和求职投递放在同一个原生桌面应用中。所有数据保存在本地 SQLite 数据库和本地目录里，无需注册账号，不依赖云服务，离线也能使用。
 
 ## 功能
 
-- **极简顶栏工作台与「今天」总览**：顶部悬浮导航胶囊切换**今天**（`⌘1`）、**项目**（`⌘2`）、**求职**（`⌘3`）与**设置**（`⌘,`），集成全局 **`⌘K` 命令面板**、回收站、问题反馈、深浅外观与 `+ 新建` 菜单，并支持按阶段无损隐藏模块
-- **多项目与三列看板**：管理活跃与已归档项目，围绕「计划 / 进行中 / 已完成」支持拖拽跨列、列内排序、优先级快速切换，以及 `⌘F` 搜索、截止日期与多标签交集筛选
-- **任务详情、Markdown 与子任务**：右侧详情弹窗支持实时自动保存、「编辑 / 预览 / 分栏」Markdown 编辑器与子任务拆分、勾选、重命名及排序
-- **求职投递与流程时间线**：按「全部 / 进行中 / 已获 Offer / 已结束」跟踪投递与 Offer 转化率，自动抓取公司网站图标（无链接时降级为首字图标），支持阶段流转、备注、历史阶段补录与流程结束/重开
-- **本地受管附件**：支持点击选择或拖拽导入文件与图片，提供缩略图与大图预览、默认应用打开、文件管理器定位与另存为导出
-- **本地 AI / MCP 与 CLI 联动**：内置标准 stdio `mcp` 服务与轻量本地 CLI（`summary` / `project` / `task` / `job` / `trash`），支持桌面端在线实时同步（保护未保存草稿）与离线直连，并附带 [aion-workbench Skill](skills/aion-workbench/SKILL.md)
-- **统一回收站与全量备份**：项目、任务与求职投递软删除至统一回收站；内置周期性自动备份轮转、可展开历史备份记录（含恢复前安全备份）与手动 `.zip` 导出/恢复
+- **今天总览与工作区导航。** 顶部栏用 `⌘1`、`⌘2`、`⌘3` 和 `⌘,` 在今天、项目、求职和设置之间切换。顶部栏还包含 `⌘K` 命令面板、回收站、问题反馈、深浅外观切换和新建菜单。今天总览汇总待推进任务、活跃项目进度、进行中求职投递和本地 MCP 状态。你可以在设置页隐藏暂不需要的模块，隐藏只收起入口，不删除数据。
+- **多项目看板。** 你可以管理活跃项目和已归档项目。三列看板按计划、进行中和已完成分组，支持跨列拖拽、列内排序和修改优先级。你可以用 `⌘F` 搜索当前看板，并按截止日期和多个标签的交集筛选任务。
+- **任务详情与子任务。** 右侧详情抽屉自动保存修改。正文使用支持编辑、预览和分栏模式的 Markdown 编辑器，子任务支持新增、勾选、重命名和排序。
+- **求职投递与时间线。** 求职页面按全部、进行中、已获 Offer 和已结束查看求职投递，并统计 Offer 转化率。填写投递链接后，Aion 自动获取公司网站图标。未填写链接或获取失败时，列表显示公司首字图标。每条求职投递支持更新阶段、添加备注、补录历史阶段，以及结束或重新开启流程。
+- **本地受管附件。** 点击选择或拖入文件和图片即可归档到本地附件目录。Aion 支持缩略图和大图预览，也支持用系统默认应用打开、在文件管理器中定位和另存为导出。
+- **本地 MCP 与 CLI。** 内置标准 stdio MCP 服务和 `summary`、`project`、`task`、`job`、`trash` 五个子命令。桌面端运行时，外部写入通过本地 Socket 同步到界面，且不覆盖未保存的草稿。桌面端关闭时，MCP 和 CLI 按次打开并读写本地数据库。仓库附带 [aion-workbench Skill](skills/aion-workbench/SKILL.md)。
+- **回收站与备份。** 删除的项目、任务和求职投递先进入统一回收站，支持恢复和彻底清除。Aion 默认每天自动备份一次并保留最近 7 份。设置页可以展开查看历史自动备份和恢复前安全备份，也可以手动导出或恢复完整 `.zip` 备份。
 
 ## 快速开始
 
-### 直接使用（推荐）
+### 下载安装包
 
-前往 [GitHub Releases](https://github.com/Games55k/Aion/releases) 下载对应平台的最新版本安装包（均支持后台静默检查更新，发现新版本时在顶部栏右侧展示更新图标，点击可在应用内查看说明并决定是否安装）：
+前往 [GitHub Releases](https://github.com/Games55k/Aion/releases) 下载对应平台的最新安装包。正式安装包在后台检查更新，发现新版本后在顶部栏右侧显示更新图标。点击图标即可在应用内查看更新说明并决定是否安装。
 
-- **macOS（Universal）**：下载 `aion-<版本>.dmg`，将 `Aion.app` 拖入「应用程序」目录即可使用。
-- **Windows（64 位 x64）**：下载 `aion-setup-<版本>-amd64.exe` 安装包直接运行安装（默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Aion`，包含开始菜单/桌面快捷方式与应用内更新支持）。
+- **macOS Universal。** 下载 `aion-<版本>.dmg`，将 `Aion.app` 拖入应用程序目录。
+- **Windows 64 位 x64。** 下载并运行 `aion-setup-<版本>-amd64.exe`。安装程序默认将应用安装到 `%LOCALAPPDATA%\Programs\Aion`，创建开始菜单和桌面快捷方式，并支持应用内更新。
 
 ### 从源码运行
 
-需要 Go 1.27.3 或更新版本：
+需要 Go 1.27.3 或更新版本。
 
 ```bash
 git clone https://github.com/Games55k/Aion.git
@@ -50,7 +50,7 @@ cd Aion
 go run .
 ```
 
-如需使用独立的测试数据目录启动（不影响正式数据）：
+如果需要用独立的数据目录启动，可以传入 `-data-dir`，不会影响正式数据：
 
 ```bash
 go run . -data-dir /tmp/aion-dev
@@ -60,34 +60,30 @@ go run . -data-dir /tmp/aion-dev
 
 默认数据目录位于系统应用配置目录下：
 
-- **macOS**：`~/Library/Application Support/Aion/`
-- **Windows**：`%AppData%\Aion\`
+- macOS 位于 `~/Library/Application Support/Aion/`。
+- Windows 位于 `%AppData%\Aion\`。
 
-目录内包含 `aion.sqlite`（Schema v3）、`attachments/`（受管附件）与 `backups/`（自动备份与恢复前安全备份）。
+目录内包含 Schema v3 格式的 `aion.sqlite` 数据库、存放受管附件的 `attachments/` 目录，以及存放自动备份和恢复前安全备份的 `backups/` 目录。
 
-在设置页（`⌘,` / `Ctrl+,`）中可配置周期性自动备份（默认每天一次、保留 7 份），或随时手动导出 / 恢复全量 `.zip` 备份。完整的目录规范、附件与并发机制、Schema 升级与回收站规则见 [数据存储、备份与回收站](docs/data-and-backup.md)。
+打开设置页可以配置自动备份周期和保留份数，也可以手动导出或恢复完整 `.zip` 备份。设置页快捷键在 macOS 上是 `⌘,`，在 Windows 上是 `Ctrl+,`。完整的目录规范、附件并发机制、Schema 升级和回收站规则见 [数据存储、备份与回收站](docs/data-and-backup.md)。
 
 ## 开发与构建
 
-Aion 基于 [MyGo](https://github.com/egoist/mygo) 构建 macOS 与 Windows 原生应用，不打包 Chromium / WebView。
+Aion 使用 [MyGo](https://github.com/egoist/mygo) 构建 macOS 和 Windows 原生应用，不打包 Chromium 或 WebView。
 
 ```bash
 go tool mygo dev                              # 开发模式运行
-go tool mygo build                            # 构建当前平台原生安装包（macOS .dmg / Windows .exe）
-go tool mygo build -platform windows/amd64    # 交叉构建 Windows amd64 .exe（在 Windows 上自动打包 NSIS 安装包）
-go test ./...                                 # 运行入口、后端与无头 UI 测试
-go vet ./...                                  # Go 静态检查
-go tool mygo vet .                            # MyGo 布局与状态检查
+go tool mygo build                            # 构建当前平台安装包，macOS 输出 .dmg，Windows 输出 .exe
+go tool mygo build -platform windows/amd64    # 交叉构建 Windows amd64 .exe，在 Windows 上同时打包 NSIS 安装包
+go test ./...                                 # 运行入口、后端和无头 UI 测试
+go vet ./...                                  # 运行 Go 静态检查
+go tool mygo vet .                            # 运行 MyGo 布局和状态检查
 ```
 
-视觉快照、真实窗口自动化冒烟、目录结构与发布流程见 [开发、测试与发布指南](docs/development.md)。
+无头视觉快照、真实窗口自动化测试、仓库结构和发布流程见 [开发、测试与发布指南](docs/development.md)。
 
 ## 文档
 
-- [交互与持久化行为说明](docs/behavior.md) — 自动保存、草稿恢复、后台写入与求职视图行为
-- [数据存储、备份与回收站](docs/data-and-backup.md) — 数据目录、受管附件、备份限制、Schema v3 恢复与回收站机制
-- [开发、测试与发布指南](docs/development.md) — 构建打包、无头快照、自动化冒烟、项目结构与发版工作流
-
----
-
-基于 [MyGo](https://github.com/egoist/mygo) 原生 UI 构建。
+- [交互与持久化行为说明](docs/behavior.md) 说明自动保存、草稿恢复、后台写入、更新检查、本地 MCP 同步和快捷键行为。
+- [数据存储、备份与回收站](docs/data-and-backup.md) 说明数据目录结构、受管附件、备份限制、Schema v3 恢复和回收站机制。
+- [开发、测试与发布指南](docs/development.md) 说明构建打包、无头视觉快照、真实窗口自动化测试、仓库结构和发布流程。
