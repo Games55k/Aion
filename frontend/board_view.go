@@ -540,39 +540,43 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 			})
 		}
 
-		// Quick Move & Reorder Bar (floating overlay on bottom edge so hover never causes layout shift)
-		if selected || card.Hovered() || card.Dragging() {
-			bar := ui.Row(c.Key("card-quick-actions")).Absolute().Left(10).Right(10).Bottom(-4).
-				Height(24).Padding(0, 6).Gap(6).Radius(8).
-				Background(tk.BgElevated).Border(1, tk.BorderSecondary).
-				AlignItems(ui.Center).Justify(ui.SpaceBetween).ZIndex(2).
+		// Quick Move & Reorder Pill (compact content-hugging overlay tucked inside bottom-right so hover never shifts layout or overhangs the card)
+		if !card.Dragging() && (selected || card.Hovered()) {
+			hasReorder := indexInCol > 0 || indexInCol < colCount-1
+			bottomInset := float32(18)
+			if hasDue || hasSubtasks || hasAttachments {
+				bottomInset = 14
+			}
+			bar := ui.Row(c.Key("card-quick-actions")).Absolute().Right(14).Bottom(bottomInset).
+				Height(28).Padding(0, 3).Gap(2).Radius(9).
+				Background(tk.BgElevated).InsetShadow(0, 0, 0, 1, tk.BorderSecondary).
+				AlignItems(ui.Center).ZIndex(2).
 				Transition(cardActionBarTransition)
 			tk.Elevate(bar, boxShadowTertiary)
 			bar.Children(func() {
 				// Move across columns
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					if t.Status != model.Planned {
-						if renderQuickMoveButton(c.Key("to-planned"), tk, t, model.Planned, "计划", "移至计划 "+t.Title, tk.Blue) {
-							actionClicked = true
-							w.MoveTaskToColumn(t.ID, model.Planned, 0)
-						}
+				if t.Status != model.Planned {
+					if renderQuickMoveButton(c.Key("to-planned"), tk, t, model.Planned, "计划", "移至计划 "+t.Title, tk.Blue) {
+						actionClicked = true
+						w.MoveTaskToColumn(t.ID, model.Planned, 0)
 					}
-					if t.Status != model.InProgress {
-						if renderQuickMoveButton(c.Key("to-progress"), tk, t, model.InProgress, "进行中", "移至进行中 "+t.Title, tk.Orange) {
-							actionClicked = true
-							w.MoveTaskToColumn(t.ID, model.InProgress, 0)
-						}
+				}
+				if t.Status != model.InProgress {
+					if renderQuickMoveButton(c.Key("to-progress"), tk, t, model.InProgress, "进行中", "移至进行中 "+t.Title, tk.Orange) {
+						actionClicked = true
+						w.MoveTaskToColumn(t.ID, model.InProgress, 0)
 					}
-					if t.Status != model.Done {
-						if renderQuickMoveButton(c.Key("to-done"), tk, t, model.Done, "已完成", "移至已完成 "+t.Title, tk.Green) {
-							actionClicked = true
-							w.MoveTaskToColumn(t.ID, model.Done, 0)
-						}
+				}
+				if t.Status != model.Done {
+					if renderQuickMoveButton(c.Key("to-done"), tk, t, model.Done, "已完成", "移至已完成 "+t.Title, tk.Green) {
+						actionClicked = true
+						w.MoveTaskToColumn(t.ID, model.Done, 0)
 					}
-				})
+				}
 
 				// Reorder up/down within column
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+				if hasReorder {
+					ui.Box(c).Width(1).Height(12).Margin(0, 2).Background(tk.BorderSecondary)
 					if indexInCol > 0 {
 						if renderStepReorderButton(c.Key("up"), tk, iconChevronUp(), "上移 "+t.Title) {
 							actionClicked = true
@@ -585,7 +589,7 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 							w.StepTaskInColumn(t.ID, t.Status, 1)
 						}
 					}
-				})
+				}
 			})
 		}
 	})
@@ -679,13 +683,14 @@ func quickMoveIsLeft(from, to model.Status) bool {
 
 func renderQuickMoveButton(c *ui.Context, tk *uiTokens, t model.Task, target model.Status, textLabel, a11yLabel string, dot ui.Color) bool {
 	btn := ui.ButtonBase(c).Height(22).PaddingX(7).Gap(5).Radius(6).
-		AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(a11yLabel)
+		AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(a11yLabel).
+		Transition(buttonTransition)
 	fg := tk.TextSecondary
 	if btn.Hovered() {
-		btn.Background(dot.Alpha(0.14)).Border(1, dot.Alpha(0.48))
+		btn.Background(dot.Alpha(0.12))
 		fg = dot
 	} else {
-		btn.Background(tk.FillQuaternary).Border(1, tk.BorderSecondary)
+		btn.Background(ui.Transparent)
 	}
 	isLeft := quickMoveIsLeft(t.Status, target)
 	btn.Children(func() {
@@ -693,7 +698,7 @@ func renderQuickMoveButton(c *ui.Context, tk *uiTokens, t model.Task, target mod
 			ui.Icon(c, iconArrowLeft()).FontSize(11).TextColor(fg)
 		}
 		ui.Box(c).Size(5, 5).Radius(2.5).Background(dot)
-		ui.Text(c, textLabel).FontSize(11).TextColor(fg).SingleLine()
+		ui.Text(c, textLabel).FontSize(11).FontWeight(500).TextColor(fg).SingleLine()
 		if !isLeft {
 			ui.Icon(c, iconArrowRight()).FontSize(11).TextColor(fg)
 		}
@@ -703,13 +708,14 @@ func renderQuickMoveButton(c *ui.Context, tk *uiTokens, t model.Task, target mod
 
 func renderStepReorderButton(c *ui.Context, tk *uiTokens, icon *ui.SVG, a11yLabel string) bool {
 	btn := ui.ButtonBase(c).Size(22, 22).Radius(6).Center().
-		Cursor(ui.CursorPointer).Label(a11yLabel)
+		Cursor(ui.CursorPointer).Label(a11yLabel).
+		Transition(buttonTransition)
 	fg := tk.TextTertiary
 	if btn.Hovered() {
-		btn.Background(tk.FillTertiary).Border(1, tk.PrimaryBorder)
+		btn.Background(tk.FillTertiary)
 		fg = tk.Text
 	} else {
-		btn.Background(tk.FillQuaternary).Border(1, tk.BorderSecondary)
+		btn.Background(ui.Transparent)
 	}
 	btn.Children(func() { ui.Icon(c, icon).FontSize(12).TextColor(fg) })
 	return btn.Clicked()

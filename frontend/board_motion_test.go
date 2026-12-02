@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"context"
 	"image/png"
 	"math"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"aion/backend/model"
+	"aion/backend/projects"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -235,5 +237,94 @@ func TestBoardCardReducedMotionAndResizeSkipDisplacement(t *testing.T) {
 	rLater, _ := tt.Find("任务卡片 " + tA.Title)
 	if rAfterResize != rLater {
 		t.Fatalf("expected window resize not to animate cards: immediate=%+v later=%+v", rAfterResize, rLater)
+	}
+}
+
+// Regression: hovering a compact board card must keep the quick-action pill strictly inside the card bounds without overlapping the priority badge or causing layout shift.
+func TestBoardCardHoverQuickActionsStayInsideCardWithoutOverlap(t *testing.T) {
+	app, wb, tt := openMotionTestWorkbench(t, false)
+	ctx := context.Background()
+	p, err := app.Projects.CreateProject(ctx, projects.ProjectInput{Name: "悬停操作条检验"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shortTask, err := app.Projects.CreateTask(ctx, p.ID, projects.TaskInput{
+		Title:    "UI/UX 动画改造",
+		Status:   model.InProgress,
+		Priority: model.Medium,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondTask, err := app.Projects.CreateTask(ctx, p.ID, projects.TaskInput{
+		Title:    "第二张卡片",
+		Status:   model.InProgress,
+		Priority: model.High,
+		Tags:     []string{"前端"},
+		DueDate:  "2026-12-10",
+		Subtasks: []model.Subtask{{ID: "st1", Title: "校验", Done: true}, {ID: "st2", Title: "发布"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb.ReloadProjects()
+	wb.SelectProject(p.ID)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+
+	cardBefore, ok := tt.Find("任务卡片 " + shortTask.Title)
+	if !ok {
+		t.Fatal("missing short task card")
+	}
+	secondBefore, _ := tt.Find("任务卡片 " + secondTask.Title)
+	prioRect, ok := tt.Find("切换优先级 " + shortTask.Title)
+	if !ok {
+		t.Fatal("missing priority badge")
+	}
+
+	// Hover the short card: zero layout shift, quick-action buttons stay inside card and clear of priority badge.
+	tt.Move(cardBefore.X+cardBefore.W/2, cardBefore.Y+24)
+	tt.Advance(160 * time.Millisecond)
+
+	cardHovered, _ := tt.Find("任务卡片 " + shortTask.Title)
+	secondHovered, _ := tt.Find("任务卡片 " + secondTask.Title)
+	if cardHovered != cardBefore || secondHovered != secondBefore {
+		t.Fatalf("hover must not shift card layout: card %+v->%+v second %+v->%+v", cardBefore, cardHovered, secondBefore, secondHovered)
+	}
+
+	toPlanned, ok1 := tt.Find("移至计划 " + shortTask.Title)
+	toDone, ok2 := tt.Find("移至已完成 " + shortTask.Title)
+	stepDown, ok3 := tt.Find("下移 " + shortTask.Title)
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatalf("expected hover quick actions visible: planned=%v done=%v down=%v", ok1, ok2, ok3)
+	}
+	for name, r := range map[string]ui.Rect{"toPlanned": toPlanned, "toDone": toDone, "stepDown": stepDown} {
+		if r.X < cardHovered.X || r.Y < cardHovered.Y || r.X+r.W > cardHovered.X+cardHovered.W || r.Y+r.H > cardHovered.Y+cardHovered.H {
+			t.Fatalf("expected %s %+v strictly inside card %+v", name, r, cardHovered)
+		}
+		if rectIntersects(r, prioRect) {
+			t.Fatalf("expected %s %+v not to overlap priority badge %+v", name, r, prioRect)
+		}
+	}
+
+	if dir := os.Getenv("AION_SAVE_CARD_HOVER_DIR"); dir != "" {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		save := func(name string) {
+			f, err := os.Create(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			if err := png.Encode(f, tt.Image()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		save("01_card_hover_light.png")
+		tt.SetDark(true)
+		tt.Frame()
+		tt.Advance(160 * time.Millisecond)
+		save("02_card_hover_dark.png")
 	}
 }
