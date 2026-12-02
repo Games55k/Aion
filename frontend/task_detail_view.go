@@ -848,7 +848,19 @@ func (w *Workbench) appendMarkdownSnippet(snippet string) {
 }
 
 func (w *Workbench) renderMarkdownSection(c *ui.Context, tk *uiTokens, t model.Task) {
-	ui.Column(c.Key("detail-sec-markdown")).Gap(8).AlignSelf(ui.Stretch).Children(func() {
+	sec := ui.Column(c.Key("detail-sec-markdown")).Gap(8).AlignSelf(ui.Stretch)
+	mdTrack := ui.Local(sec, "md-dir", func() struct{ lastMode, dir int } { return struct{ lastMode, dir int }{lastMode: w.mdMode} })
+	if w.mdMode != mdTrack.lastMode {
+		if w.mdMode > mdTrack.lastMode {
+			mdTrack.dir = 1
+		} else {
+			mdTrack.dir = -1
+		}
+		mdTrack.lastMode = w.mdMode
+	}
+	mdTrans := directionalTabContentTransition(mdTrack.dir, 14, false)
+
+	sec.Children(func() {
 		// Header + Edit/Preview/Split Segmented Switcher
 		ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
@@ -883,10 +895,10 @@ func (w *Workbench) renderMarkdownSection(c *ui.Context, tk *uiTokens, t model.T
 			})
 		}
 
-		// Editor / Preview Content
+		// Editor / Preview Content (enters from selected segment's side)
 		switch w.mdMode {
 		case 0: // 编辑
-			ui.Box(c.Key("md-edit-wrap")).AlignSelf(ui.Stretch).Children(func() {
+			ui.Box(c.Key("md-edit-wrap")).AlignSelf(ui.Stretch).Transition(mdTrans).Children(func() {
 				beforeDesc := w.editDescription
 				uiTextArea(c.Key("detail-desc-"+t.ID), &w.editDescription, textAreaProps{
 					Placeholder: "输入任务详细说明，支持 Markdown 标题、列表、代码块、引用、链接...",
@@ -900,7 +912,7 @@ func (w *Workbench) renderMarkdownSection(c *ui.Context, tk *uiTokens, t model.T
 
 		case 1: // 预览
 			ui.Box(c.Key("md-preview-wrap")).Padding(12, 14).Radius(tk.BorderRadius).Background(tk.FillQuaternary).
-				Border(1, tk.BorderSecondary).AlignSelf(ui.Stretch).Children(func() {
+				Border(1, tk.BorderSecondary).AlignSelf(ui.Stretch).Transition(mdTrans).Children(func() {
 				if strings.TrimSpace(w.editDescription) == "" {
 					ui.Text(c, "暂无任务描述，切换到“编辑”模式可输入 Markdown 内容。").
 						FontSize(13).TextColor(tk.TextTertiary)
@@ -910,7 +922,7 @@ func (w *Workbench) renderMarkdownSection(c *ui.Context, tk *uiTokens, t model.T
 			})
 
 		case 2: // 分栏
-			ui.Row(c.Key("md-split-wrap")).Gap(10).AlignItems(ui.Stretch).AlignSelf(ui.Stretch).Children(func() {
+			ui.Row(c.Key("md-split-wrap")).Gap(10).AlignItems(ui.Stretch).AlignSelf(ui.Stretch).Transition(mdTrans).Children(func() {
 				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
 					beforeDesc := w.editDescription
 					uiTextArea(c.Key("detail-desc-split-"+t.ID), &w.editDescription, textAreaProps{

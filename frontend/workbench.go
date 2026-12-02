@@ -331,6 +331,12 @@ type Workbench struct {
 	taskDetailRestoreFocusID string
 	taskDetailMorphingID     string
 
+	// Tab and navigation directional transition state (UI-thread owned).
+	navSlideDir         int
+	navOpenedByKeyboard bool
+	focusFilterDir      int
+	jobTabDir           int
+
 	// Preview caches are owned by the UI thread; workers publish through Host.Dispatch.
 	attachmentPaths   map[string]string
 	attachmentMissing map[string]bool
@@ -1013,10 +1019,85 @@ func (w *Workbench) SelectProject(projectID string) {
 }
 
 // SwitchModule switches between registered modules while protecting drafts and preserving per-module navigation/filter state.
+func topNavGroupKey(p NavPage) string {
+	switch {
+	case p == NavFocus:
+		return "focus"
+	case isProjectNavPage(p):
+		return "projects"
+	case isJobNavPage(p):
+		return "jobs"
+	case p == NavSettings:
+		return "settings"
+	case p == NavTrash:
+		return "trash"
+	default:
+		return "projects"
+	}
+}
+
+func topNavGroupOrder(p NavPage) int {
+	switch topNavGroupKey(p) {
+	case "focus":
+		return 0
+	case "projects":
+		return 1
+	case "jobs":
+		return 2
+	case "settings":
+		return 3
+	case "trash":
+		return 4
+	default:
+		return 1
+	}
+}
+
+func jobNavTabOrder(p NavPage) int {
+	switch p {
+	case NavJobAll:
+		return 0
+	case NavJobActive:
+		return 1
+	case NavJobOffer:
+		return 2
+	case NavJobClosed:
+		return 3
+	default:
+		return 0
+	}
+}
+
+func (w *Workbench) recordNavTransition(prevPage, nextPage NavPage) {
+	prevGroup, nextGroup := topNavGroupOrder(prevPage), topNavGroupOrder(nextPage)
+	switch {
+	case nextGroup > prevGroup:
+		w.navSlideDir = 1
+	case nextGroup < prevGroup:
+		w.navSlideDir = -1
+	default:
+		w.navSlideDir = 0
+	}
+	if isJobNavPage(prevPage) && isJobNavPage(nextPage) {
+		prevJob, nextJob := jobNavTabOrder(prevPage), jobNavTabOrder(nextPage)
+		switch {
+		case nextJob > prevJob:
+			w.jobTabDir = 1
+		case nextJob < prevJob:
+			w.jobTabDir = -1
+		default:
+			w.jobTabDir = 0
+		}
+	} else {
+		w.jobTabDir = 0
+	}
+}
+
 func (w *Workbench) SwitchModule(modID string) {
 	if w.IsRestoring() || modID == "" || !w.IsModuleVisible(modID) {
 		return
 	}
+	prevPage := w.navPage
 	if isProjectNavPage(w.navPage) {
 		w.lastProjectPage = w.navPage
 	} else if isJobNavPage(w.navPage) {
@@ -1037,6 +1118,7 @@ func (w *Workbench) SwitchModule(modID string) {
 			target = NavJobAll
 		}
 		w.navPage = target
+		w.recordNavTransition(prevPage, target)
 		w.rebuildJobDerived()
 		if !w.IsBusy() {
 			w.reloadJobApplications(true)
@@ -1048,6 +1130,7 @@ func (w *Workbench) SwitchModule(modID string) {
 			target = NavAllProjects
 		}
 		w.navPage = target
+		w.recordNavTransition(prevPage, target)
 		if !w.IsBusy() {
 			if target == NavProjectBoard {
 				w.reloadBoardTasks(true)
@@ -1068,6 +1151,7 @@ func (w *Workbench) NavigateTo(page NavPage) {
 	if w.IsRestoring() {
 		return
 	}
+	prevPage := w.navPage
 	if isProjectNavPage(w.navPage) {
 		w.lastProjectPage = w.navPage
 	} else if isJobNavPage(w.navPage) {
@@ -1078,6 +1162,7 @@ func (w *Workbench) NavigateTo(page NavPage) {
 	}
 	w.navigationVersion++
 	w.navPage = page
+	w.recordNavTransition(prevPage, page)
 	if isProjectNavPage(page) {
 		w.activeModule = "projects"
 		w.lastProjectPage = page
@@ -3237,6 +3322,7 @@ func (w *Workbench) View(c *ui.Context) {
 
 	c.OnWindowShortcut(ui.Cmd, ui.KeyComma, func() {
 		if !c.ShortcutRepeated() {
+			w.navOpenedByKeyboard = true
 			w.OpenSettings()
 		}
 	})
@@ -3247,16 +3333,19 @@ func (w *Workbench) View(c *ui.Context) {
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.Key1, func() {
 		if !c.ShortcutRepeated() && !w.hasOpenModal() {
+			w.navOpenedByKeyboard = true
 			w.NavigateTo(NavFocus)
 		}
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.Key2, func() {
 		if !c.ShortcutRepeated() && !w.hasOpenModal() && w.IsModuleVisible("projects") {
+			w.navOpenedByKeyboard = true
 			w.SwitchModule("projects")
 		}
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.Key3, func() {
 		if !c.ShortcutRepeated() && !w.hasOpenModal() && w.IsModuleVisible("job_applications") {
+			w.navOpenedByKeyboard = true
 			w.SwitchModule("job_applications")
 		}
 	})
@@ -3270,8 +3359,10 @@ func (w *Workbench) View(c *ui.Context) {
 		w.renderTopbar(c, tk)
 		w.renderSettingErrors(c)
 
-		// Full-Canvas Main Workspace Content
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).MinHeight(0).AlignSelf(ui.Stretch).Background(tk.BgLayout).Children(func() {
+		// Full-Canvas Main Workspace Content (new tab enters from the selected tab's side)
+		ui.Column(c.Key("workspace-tab-" + topNavGroupKey(w.navPage))).Grow(1).Basis(0).MinWidth(0).MinHeight(0).
+			AlignSelf(ui.Stretch).Background(tk.BgLayout).
+			Transition(directionalTabContentTransition(w.navSlideDir, 20, w.navOpenedByKeyboard)).Children(func() {
 			switch w.navPage {
 			case NavFocus:
 				w.renderFocusView(c, tk)

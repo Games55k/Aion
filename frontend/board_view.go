@@ -84,8 +84,17 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 		ui.Column(c).Padding(16, 48, 16, 48).Gap(12).AlignSelf(ui.Stretch).Children(func() {
 			// Row 1: Project Switcher & Project Actions
 			ui.Row(c).Gap(16).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
-				// Active Project Pills + All Projects & New Project Shortcuts
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Grow(1).MinWidth(0).Children(func() {
+				// Active Project Pills + All Projects & New Project Shortcuts (shared elastic pill with wrap-row guard)
+				projTrack := ui.Row(c.Key("board-proj-track")).Gap(8).AlignItems(ui.Center).Wrap().Grow(1).MinWidth(0)
+				projPillState := ui.Local(projTrack, "elastic-pill", func() elasticPillState { return elasticPillState{} })
+				projPillSpec := elasticPillSpec{
+					Background: tk.FillTertiary,
+					Radius:     40,
+				}
+				useStaticProjPill := !projPillState.initialized || c.Instant()
+				var activeProjRect ui.Rect
+				activeProjKey := ""
+				projTrack.Children(func() {
 					if uiActionIcon(c.Key("board-all-projects"), iconLayoutGrid(), actionIconProps{
 						Title: "所有项目",
 					}).Clicked() {
@@ -98,10 +107,13 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 						pillWrap := ui.Row(c.Key("board-proj-wrap-"+projItem.ID)).Height(36).Padding(0, 10, 0, 14).Gap(6).
 							Radius(40).AlignItems(ui.Center)
 						hovered := pillWrap.Hovered()
-						if active || hovered {
+						if hovered && !active {
 							pillWrap.Background(tk.FillTertiary)
 						}
 						pillWrap.Children(func() {
+							if active && useStaticProjPill {
+								renderStaticFallbackPill(c, projPillSpec)
+							}
 							btn := ui.ButtonBase(c.Key("board-proj-" + projItem.ID)).
 								AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(projItem.Name)
 							if active {
@@ -133,6 +145,10 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 								}
 							})
 						})
+						if active {
+							activeProjKey = projItem.ID
+							activeProjRect = pillWrap.Bounds()
+						}
 					}
 					if p.Archived {
 						ui.Row(c).Height(36).PaddingX(14).Gap(8).Radius(40).Background(tk.FillTertiary).AlignItems(ui.Center).Children(func() {
@@ -160,6 +176,7 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 						w.OpenCreateProjectModal()
 					}
 				})
+				applyElasticPill(c, projTrack, projPillState, activeProjKey, activeProjRect, projPillSpec)
 
 				// Right: Subtle Project Management Actions
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {

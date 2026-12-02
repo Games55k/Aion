@@ -38,8 +38,17 @@ func (w *Workbench) renderJobApplicationsView(c *ui.Context, tk *uiTokens) {
 		// Top Minimal View Tabs + Key Metric + Filter Bar (Apple Minimalist — zero subtitles/borders)
 		ui.Column(c).Padding(24, 48, 20, 48).Gap(20).AlignSelf(ui.Stretch).Children(func() {
 			ui.Row(c).Gap(16).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Wrap().Children(func() {
-				// View Tabs (preserving exact labels: 全部投递 / 进行中 / 已获 Offer / 已结束)
-				ui.Row(c.Key("job-view-tabs")).Gap(24).AlignItems(ui.Center).Children(func() {
+				// View Tabs with Shared Elastic Pill (preserving exact labels: 全部投递 / 进行中 / 已获 Offer / 已结束)
+				tabTrack := ui.Row(c.Key("job-view-tabs")).Gap(4).AlignItems(ui.Center)
+				tabPillState := ui.Local(tabTrack, "elastic-pill", func() elasticPillState { return elasticPillState{} })
+				tabPillSpec := elasticPillSpec{
+					Background: tk.FillTertiary,
+					Radius:     40,
+				}
+				useStaticJobPill := !tabPillState.initialized || c.Instant()
+				var activeJobTabRect ui.Rect
+				activeJobTabKey := ""
+				tabTrack.Children(func() {
 					views := []struct {
 						page  NavPage
 						label string
@@ -52,7 +61,7 @@ func (w *Workbench) renderJobApplicationsView(c *ui.Context, tk *uiTokens) {
 					}
 					for _, v := range views {
 						active := w.navPage == v.page
-						btn := ui.ButtonBase(c.Key("job-tab-"+string(v.page))).Padding(4, 0).Gap(6).
+						btn := ui.ButtonBase(c.Key("job-tab-"+string(v.page))).Height(32).Padding(4, 12).Gap(6).Radius(40).
 							AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(v.label)
 						if active {
 							btn.TextColor(tk.Text).FontWeight(700)
@@ -62,14 +71,23 @@ func (w *Workbench) renderJobApplicationsView(c *ui.Context, tk *uiTokens) {
 							btn.TextColor(tk.TextSecondary).FontWeight(500)
 						}
 						btn.Children(func() {
+							if active && useStaticJobPill {
+								renderStaticFallbackPill(c, tabPillSpec)
+							}
 							ui.Text(c, v.label).FontSize(14).SingleLine()
 							ui.Text(c, fmt.Sprint(v.count)).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
 						})
+						if active {
+							activeJobTabKey = string(v.page)
+							activeJobTabRect = btn.Bounds()
+						}
 						if btn.Clicked() {
+							w.navOpenedByKeyboard = false
 							w.NavigateTo(v.page)
 						}
 					}
 				})
+				applyElasticPill(c, tabTrack, tabPillState, activeJobTabKey, activeJobTabRect, tabPillSpec)
 
 				ui.Row(c).Gap(16).AlignItems(ui.Center).Shrink(0).Children(func() {
 					if w.jobStats.Total > 0 {
@@ -88,8 +106,9 @@ func (w *Workbench) renderJobApplicationsView(c *ui.Context, tk *uiTokens) {
 			w.renderJobFilterBar(c, tk)
 		})
 
-		// Open Borderless Table Area / Empty State
-		ui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(0, 48, 24, 48).Gap(16).AlignSelf(ui.Stretch).Children(func() {
+		// Open Borderless Table Area / Empty State (enters from selected job tab's side)
+		ui.Column(c.Key("job-view-content-"+string(w.navPage))).Grow(1).MinWidth(0).MinHeight(0).Padding(0, 48, 24, 48).Gap(16).
+			AlignSelf(ui.Stretch).Transition(directionalTabContentTransition(w.jobTabDir, 16, false)).Children(func() {
 			if len(w.filteredJobApps) == 0 {
 				w.renderJobEmptyState(c)
 				return

@@ -1,6 +1,8 @@
 package frontend
 
 import (
+	"math"
+	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -205,7 +207,200 @@ type segmentedProps struct {
 	Size uiSize
 }
 
-type segmentedMatch struct{ selected *int }
+type elasticPillSpec struct {
+	Background   ui.Color
+	Radius       float32
+	Shadow       bool
+	FromKeyboard bool
+}
+
+type elasticPillState struct {
+	initialized   bool
+	lastKey       string
+	lastTrackSize [2]float32
+	lastTop       float32
+	movingRight   bool
+	fromW         float32
+	travelDist    float32
+	curLeft       float32
+	curRight      float32
+	curScaleY     float32
+}
+
+func directionalTabContentTransition(dir int, offset float32, fromKeyboard bool) ui.ElementTransition {
+	if dir == 0 {
+		return ui.ElementTransition{Duration: -1}
+	}
+	dur := tabContentSlideDuration
+	if fromKeyboard {
+		dur = tabContentKeyboardSlideDuration
+	}
+	return ui.ElementTransition{
+		Duration: dur,
+		Ease:     softEase,
+		Enter:    &ui.Motion{X: float32(dir) * offset},
+	}
+}
+
+func renderStaticFallbackPill(c *ui.Context, spec elasticPillSpec) {
+	ind := ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+		Radius(spec.Radius).Background(spec.Background).ZIndex(-1)
+	if spec.Shadow {
+		ind.Shadow(0, 2, 8, 0, ui.RGBA(24, 24, 24, 0.08))
+	}
+}
+
+func applyElasticPill(c *ui.Context, track ui.Element, st *elasticPillState, activeKey string, activeRect ui.Rect, spec elasticPillSpec) {
+	if c.Instant() {
+		return
+	}
+	trackRect := track.Bounds()
+	if trackRect.W <= 0 || trackRect.H <= 0 {
+		return
+	}
+
+	reduceMotion := c.Preferences().ReduceMotion
+	resized := st.initialized && (math.Abs(float64(trackRect.W-st.lastTrackSize[0])) > 0.5 || math.Abs(float64(trackRect.H-st.lastTrackSize[1])) > 0.5)
+
+	if activeKey == "" || activeRect.W <= 0 || activeRect.H <= 0 {
+		if !st.initialized {
+			return
+		}
+		st.lastKey = ""
+		st.lastTrackSize = [2]float32{trackRect.W, trackRect.H}
+		fade := track.AnimateTo("pill-fade", 0, ui.Animation{
+			Duration:  reducedMotionFadeDuration,
+			Ease:      easeOut,
+			NonMotion: true,
+		})
+		if fade <= 0.001 {
+			return
+		}
+		curW := max(st.curRight-st.curLeft, 1)
+		curTop := track.AnimateTo("pill-top", st.lastTop, ui.Animation{Duration: tabPillLeadDuration, Ease: softEase})
+		curH := track.AnimateTo("pill-h", 32, ui.Animation{Duration: tabPillLeadDuration, Ease: softEase})
+		paintElasticPill(track, st.curLeft, curTop, curW, curH, 1, fade, spec)
+		return
+	}
+
+	localLeft := activeRect.X - trackRect.X
+	localRight := localLeft + activeRect.W
+	localTop := activeRect.Y - trackRect.Y
+	localH := activeRect.H
+	localW := activeRect.W
+
+	if !st.initialized {
+		st.initialized = true
+		st.lastKey = activeKey
+		st.lastTop = localTop
+		st.lastTrackSize = [2]float32{trackRect.W, trackRect.H}
+		st.fromW = localW
+		st.travelDist = 0
+		st.curLeft = track.Jump("pill-left", localLeft)
+		st.curRight = track.Jump("pill-right", localRight)
+		st.curScaleY = 1
+		track.Jump("pill-top", localTop)
+		track.Jump("pill-h", localH)
+		track.Jump("pill-fade", 1)
+		return
+	}
+
+	if resized {
+		// Window or container resize is statically exempt from pill transition.
+		st.lastTrackSize = [2]float32{trackRect.W, trackRect.H}
+		st.lastKey = activeKey
+		st.lastTop = localTop
+		st.fromW = localW
+		st.travelDist = 0
+		st.curLeft = track.Jump("pill-left", localLeft)
+		st.curRight = track.Jump("pill-right", localRight)
+		st.curScaleY = 1
+		track.Jump("pill-top", localTop)
+		track.Jump("pill-h", localH)
+		track.Jump("pill-fade", 1)
+		paintElasticPill(track, st.curLeft, localTop, max(st.curRight-st.curLeft, 1), localH, 1, 1, spec)
+		return
+	}
+
+	if activeKey != st.lastKey {
+		wrappedRow := st.lastKey != "" && math.Abs(float64(localTop-st.lastTop)) > 4
+		appearedFromNone := st.lastKey == ""
+		if wrappedRow || appearedFromNone {
+			// Avoid diagonal slash across wrapped lines; fade cleanly into new row.
+			st.fromW = localW
+			st.travelDist = 0
+			st.curLeft = track.Jump("pill-left", localLeft)
+			st.curRight = track.Jump("pill-right", localRight)
+			track.Jump("pill-top", localTop)
+			track.Jump("pill-h", localH)
+			track.Jump("pill-fade", 0)
+		} else {
+			curCenter := (st.curLeft + st.curRight) / 2
+			targetCenter := (localLeft + localRight) / 2
+			st.movingRight = targetCenter >= curCenter
+			st.fromW = max(st.curRight-st.curLeft, 1)
+			st.travelDist = float32(math.Abs(float64(targetCenter - curCenter)))
+			if reduceMotion {
+				track.Jump("pill-fade", 0)
+			}
+		}
+		st.lastKey = activeKey
+		st.lastTop = localTop
+	}
+
+	leadDur, trailDur := tabPillLeadDuration, tabPillTrailDuration
+	if spec.FromKeyboard {
+		leadDur, trailDur = tabPillKeyboardLeadDuration, tabPillKeyboardTrailDuration
+	}
+	leftDur, rightDur := leadDur, trailDur
+	if st.movingRight {
+		leftDur, rightDur = trailDur, leadDur
+	}
+
+	curLeft := track.AnimateTo("pill-left", localLeft, ui.Animation{Duration: leftDur, Ease: softEase})
+	curRight := track.AnimateTo("pill-right", localRight, ui.Animation{Duration: rightDur, Ease: softEase})
+	curTop := track.AnimateTo("pill-top", localTop, ui.Animation{Duration: leadDur, Ease: softEase})
+	curH := track.AnimateTo("pill-h", localH, ui.Animation{Duration: leadDur, Ease: softEase})
+	curFade := track.AnimateTo("pill-fade", 1, ui.Animation{
+		Duration:  reducedMotionFadeDuration,
+		Ease:      easeOut,
+		NonMotion: true,
+	})
+
+	curW := max(curRight-curLeft, 1)
+	scaleY := float32(1)
+	if !reduceMotion && st.travelDist > 1 {
+		baseW := max(st.fromW, localW)
+		excess := max(curW-baseW, 0)
+		peakExcess := max(0.15*st.travelDist, 6)
+		stretch := clampUnit(excess / peakExcess)
+		scaleY = 1 - 0.15*stretch
+	}
+
+	st.curLeft = curLeft
+	st.curRight = curRight
+	st.curScaleY = scaleY
+
+	paintElasticPill(track, curLeft, curTop, curW, curH, scaleY, curFade, spec)
+}
+
+func paintElasticPill(track ui.Element, left, top, w, h, scaleY, fade float32, spec elasticPillSpec) {
+	if fade <= 0.001 || w <= 0 || h <= 0 {
+		return
+	}
+	baseAlpha := float32(spec.Background.A) / 255
+	bg := spec.Background.Alpha(baseAlpha * fade)
+	track.Draw(func(p *ui.Painter, tr ui.Rect) {
+		drawH := max(h*scaleY, 1)
+		drawY := tr.Y + top + (h-drawH)/2
+		r := ui.Rect{X: tr.X + left, Y: drawY, W: w, H: drawH}
+		rad := min(spec.Radius, drawH/2)
+		if spec.Shadow {
+			p.Shadow(r, rad, 0, 2, 8, 0, ui.RGBA(24, 24, 24, 0.08*fade))
+		}
+		p.Fill(r, bg, rad)
+	})
+}
 
 var segmentPress = ui.Animation{Duration: 120 * time.Millisecond, Ease: easeOut}
 
@@ -219,9 +414,16 @@ func uiSegmented(c *ui.Context, selected *int, options []segmentedOption, p segm
 	parts := ui.SegmentedBase(c, selected, len(options))
 	track := parts.Track.Padding(4).Gap(4).Radius(40).
 		Background(tk.FillTertiary)
+	pillState := ui.Local(track, "elastic-pill", func() elasticPillState { return elasticPillState{} })
+	pillSpec := elasticPillSpec{
+		Background: tk.BgElevated,
+		Radius:     40,
+		Shadow:     !tk.Dark,
+	}
+	useStatic := !pillState.initialized || c.Instant()
 
-	slide := ui.ElementTransition{Duration: 240 * time.Millisecond, Ease: easeOut, Match: segmentedMatch{selected}}
-
+	var activeRect ui.Rect
+	activeKey := ""
 	track.Children(func() {
 		for i, option := range options {
 			seg := parts.Segment(i).Height(height).PaddingX(padding).Gap(gap).Radius(40).
@@ -236,12 +438,8 @@ func uiSegmented(c *ui.Context, selected *int, options []segmentedOption, p segm
 			}
 			seg.TextColor(text).AnimatePose(pose, segmentPress)
 			seg.Children(func() {
-				if i == *selected {
-					ind := ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-						Radius(40).Background(tk.BgElevated).ZIndex(-1).Transition(slide)
-					if !tk.Dark {
-						ind.Shadow(0, 2, 8, 0, ui.RGBA(24, 24, 24, 0.08))
-					}
+				if i == *selected && useStatic {
+					renderStaticFallbackPill(c, pillSpec)
 				}
 				if option.Icon != nil {
 					ui.Icon(c, option.Icon).FontSize(iconSize).Shrink(0)
@@ -250,8 +448,13 @@ func uiSegmented(c *ui.Context, selected *int, options []segmentedOption, p segm
 					ui.Text(c, option.Label).SingleLine()
 				}
 			})
+			if i == *selected {
+				activeKey = strconv.Itoa(i)
+				activeRect = seg.Bounds()
+			}
 		}
 	})
+	applyElasticPill(c, track, pillState, activeKey, activeRect, pillSpec)
 	return track
 }
 

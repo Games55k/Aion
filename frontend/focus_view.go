@@ -285,8 +285,29 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 							})
 						})
 
-						// Minimal Typographic Filter Row
-						ui.Row(c.Key("focus-filters")).PaddingX(16).Gap(24).AlignItems(ui.Center).Children(func() {
+						// Minimal Typographic Filter Row with Shared Elastic Pill
+						filterTrack := ui.Row(c.Key("focus-filters")).PaddingX(6).Gap(4).AlignItems(ui.Center)
+						filterPillState := ui.Local(filterTrack, "elastic-pill", func() elasticPillState { return elasticPillState{} })
+						filterPillSpec := elasticPillSpec{
+							Background: tk.FillTertiary,
+							Radius:     40,
+						}
+						useStaticFilterPill := !filterPillState.initialized || c.Instant()
+						var activeFilterRect ui.Rect
+						activeFilterKey := ""
+						filterOrder := func(k string) int {
+							switch k {
+							case "in_progress":
+								return 1
+							case "all":
+								return 2
+							case "done":
+								return 3
+							default:
+								return 0
+							}
+						}
+						filterTrack.Children(func() {
 							for _, f := range []struct {
 								key, label string
 								count      int
@@ -297,36 +318,54 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 								{"done", "已完成", doneTasks},
 							} {
 								active := w.focusFilter == f.key
-								btn := ui.ButtonBase(c.Key("focus-f-"+f.label)).Padding(4, 0).Gap(6).
+								btn := ui.ButtonBase(c.Key("focus-f-"+f.label)).Height(30).Padding(4, 10).Gap(6).Radius(40).
 									AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("聚焦筛选 " + f.label)
 								if active {
 									btn.TextColor(tk.Text).FontWeight(600)
+								} else if btn.Hovered() {
+									btn.TextColor(tk.Text).FontWeight(500)
 								} else {
 									btn.TextColor(tk.TextSecondary).FontWeight(500)
 								}
 								btn.Children(func() {
+									if active && useStaticFilterPill {
+										renderStaticFallbackPill(c, filterPillSpec)
+									}
 									ui.Text(c, f.label).FontSize(14).SingleLine()
 									ui.Text(c, fmt.Sprint(f.count)).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
 								})
-								if btn.Clicked() {
+								if active {
+									activeFilterKey = f.label
+									activeFilterRect = btn.Bounds()
+								}
+								if btn.Clicked() && !active {
+									if filterOrder(f.key) > filterOrder(w.focusFilter) {
+										w.focusFilterDir = 1
+									} else {
+										w.focusFilterDir = -1
+									}
 									w.focusFilter = f.key
 								}
 							}
 						})
+						applyElasticPill(c, filterTrack, filterPillState, activeFilterKey, activeFilterRect, filterPillSpec)
 
-						// Borderless Task Stream
-						if len(displayTasks) == 0 {
-							ui.Column(c).Padding(48, 0).AlignItems(ui.Start).Children(func() {
-								ui.Text(c, "暂无待推进任务").FontSize(16).TextColor(tk.TextSecondary)
-							})
-						} else {
-							limit := min(len(displayTasks), 16)
-							ui.Column(c).Gap(8).AlignSelf(ui.Stretch).Children(func() {
-								for i := 0; i < limit; i++ {
-									w.renderFocusTaskRow(c, tk, displayTasks[i], todayStr, soonCutoff)
-								}
-							})
-						}
+						// Borderless Task Stream (enters from selected filter tab's side)
+						ui.Column(c.Key("focus-stream-" + w.focusFilter)).AlignSelf(ui.Stretch).
+							Transition(directionalTabContentTransition(w.focusFilterDir, 16, false)).Children(func() {
+							if len(displayTasks) == 0 {
+								ui.Column(c).Padding(48, 0).AlignItems(ui.Start).Children(func() {
+									ui.Text(c, "暂无待推进任务").FontSize(16).TextColor(tk.TextSecondary)
+								})
+							} else {
+								limit := min(len(displayTasks), 16)
+								ui.Column(c).Gap(8).AlignSelf(ui.Stretch).Children(func() {
+									for i := 0; i < limit; i++ {
+										w.renderFocusTaskRow(c, tk, displayTasks[i], todayStr, soonCutoff)
+									}
+								})
+							}
+						})
 					})
 				}
 

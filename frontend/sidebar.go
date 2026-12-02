@@ -2,20 +2,11 @@ package frontend
 
 import (
 	"fmt"
-	"time"
 
 	"aion/backend/model"
 
 	"github.com/egoist/mygo/ui"
 )
-
-type topNavSlideMatch struct{}
-
-var topNavSlideTransition = ui.ElementTransition{
-	Duration: 260 * time.Millisecond,
-	Ease:     ui.CubicBezier(0.32, 0.72, 0, 1),
-	Match:    topNavSlideMatch{},
-}
 
 func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 	bar := c.TitleBar()
@@ -80,6 +71,7 @@ func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 			})
 			uiTooltip(c, trashBtn, "回收站")
 			if trashBtn.Clicked() {
+				w.navOpenedByKeyboard = false
 				w.NavigateTo(NavTrash)
 			}
 
@@ -204,8 +196,20 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 		OnTap:  func() { w.NavigateTo(NavSettings) },
 	})
 
-	ui.Row(c.Key("top-nav-capsule")).Padding(4).Gap(2).Radius(40).
-		Background(tk.FillTertiary).AlignItems(ui.Center).Shrink(0).Children(func() {
+	track := ui.Row(c.Key("top-nav-capsule")).Padding(4).Gap(2).Radius(40).
+		Background(tk.FillTertiary).AlignItems(ui.Center).Shrink(0)
+	pillState := ui.Local(track, "elastic-pill", func() elasticPillState { return elasticPillState{} })
+	pillSpec := elasticPillSpec{
+		Background:   tk.BgElevated,
+		Radius:       40,
+		Shadow:       !tk.Dark,
+		FromKeyboard: w.navOpenedByKeyboard,
+	}
+	useStatic := !pillState.initialized || c.Instant()
+
+	var activeRect ui.Rect
+	activeKey := ""
+	track.Children(func() {
 		for _, tab := range tabs {
 			btn := ui.ButtonBase(c.Key("top-tab-" + tab.Key)).Height(32).PaddingX(10).Gap(4).
 				Radius(40).AlignItems(ui.Center).Justify(ui.Center).Shrink(0).
@@ -216,13 +220,8 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 			}
 			btn.TextColor(fg)
 			btn.Children(func() {
-				if tab.Active {
-					ind := ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-						Radius(40).Background(tk.BgElevated).ZIndex(-1).
-						Transition(topNavSlideTransition)
-					if !tk.Dark {
-						ind.Shadow(0, 2, 8, 0, ui.RGBA(24, 24, 24, 0.08))
-					}
+				if tab.Active && useStatic {
+					renderStaticFallbackPill(c, pillSpec)
 				}
 				uiIconBox(c, tab.Icon, fg)
 				ui.Text(c, tab.Text).FontSize(14).FontWeight(500).SingleLine()
@@ -234,11 +233,17 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 					ui.Text(c, tab.Count).Font("monospace").FontSize(14).TextColor(cntColor).SingleLine()
 				}
 			})
+			if tab.Active {
+				activeKey = tab.Key
+				activeRect = btn.Bounds()
+			}
 			if btn.Clicked() {
+				w.navOpenedByKeyboard = false
 				tab.OnTap()
 			}
 		}
 	})
+	applyElasticPill(c, track, pillState, activeKey, activeRect, pillSpec)
 }
 
 func (w *Workbench) buildCreateMenuItems() []menuItem {
