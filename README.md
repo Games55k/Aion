@@ -35,7 +35,7 @@ Aion 读作 `EYE-on`，源自古希腊语 αἰών，意为生命、时代和�
 
 ### 下载安装包
 
-前往 [GitHub Releases](https://github.com/Games55k/Aion/releases) 下载对应平台的最新安装包。正式安装包在后台检查更新，发现新版本后在顶部栏右侧显示更新图标。点击图标即可在应用内查看更新说明并决定是否安装。
+前往官网 [aion.sleepwf.dev](https://aion.sleepwf.dev) 或 [GitHub Releases](https://github.com/Games55k/Aion/releases) 下载对应平台的最新安装包。正式安装包在后台检查更新，发现新版本后在顶部栏右侧显示更新图标。点击图标即可在应用内查看更新说明并决定是否安装。
 
 - **macOS Universal。** 下载 `aion-<版本>.dmg`，将 `Aion.app` 拖入应用程序目录。
 - **Windows 64 位 x64。** 下载并运行 `aion-setup-<版本>-amd64.exe`。安装程序默认将应用安装到 `%LOCALAPPDATA%\Programs\Aion`，创建开始菜单和桌面快捷方式，并支持应用内更新。

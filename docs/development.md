@@ -19,6 +19,7 @@ Aion 使用 [MyGo](https://github.com/egoist/mygo) 直接构建 macOS / Windows 
 | `go test -race ./...` | 运行竞态检测测试 |
 | `go vet ./...` | Go 静态分析检查 |
 | `go tool mygo vet .` | MyGo 布局与状态规则静态检查 |
+| `node --test website/test/release.test.mjs` | 运行官网下载路由与 Release 解析单元测试 |
 | `git config core.hooksPath .githooks` | 启用仓库自带的本地 Git Hooks（提交前检查 `gofmt`/`go vet`/`mygo vet`，推送前运行 `go test ./...`） |
 
 ### 本地代码审查与 CI 防线
@@ -118,7 +119,8 @@ Aion/
 │   ├── jobapplications/                    # 求职投递记录、事件去重、筛选排序统计、补录与回收站服务
 │   ├── attachments/                        # 本地受管文件暂存导入、导出、路径解析与孤儿文件 GC
 │   └── backup/                             # 全量 ZIP 导出、Schema v3 完整性校验、安全备份与自动轮转
-└── assets/                                 # 品牌图标源文件与无头渲染预览截图（screenshot.png）
+├── assets/                                 # 品牌图标源文件与无头渲染预览截图（screenshot.png）
+└── website/                                # 中英双语官网静态页与 Cloudflare Pages Functions（aion.sleepwf.dev）
 ```
 
 ## 发布工作流

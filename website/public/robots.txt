@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://aion.sleepwf.dev/sitemap.xml
