@@ -423,6 +423,9 @@ type Workbench struct {
 	updateCheckEnabled        bool
 	updateCheckIntervalSelect string
 	updateModalOpen           bool
+	updateBtnRect             ui.Rect
+	updateModalFromBadge      bool
+	updateModalRestoreFocus   bool
 	cmdPaletteOpen            bool
 	cmdPaletteQuery           string
 	cmdPaletteIndex           int
@@ -538,7 +541,11 @@ func (w *Workbench) OpenUpdateModal() {
 
 // CloseUpdateModal closes the in-app software update modal.
 func (w *Workbench) CloseUpdateModal() {
+	if w.updateModalOpen && w.updateModalFromBadge {
+		w.updateModalRestoreFocus = true
+	}
 	w.updateModalOpen = false
+	w.updateModalFromBadge = false
 }
 
 // UpdateModalOpen reports whether the in-app software update modal is currently open.

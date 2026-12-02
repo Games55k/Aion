@@ -1060,30 +1060,28 @@ func (w *Workbench) renderJobTimelineSection(c *ui.Context, tk *uiTokens, app mo
 }
 
 func (w *Workbench) renderJobCloseModal(c *ui.Context, tk *uiTokens) {
-	if !w.jobCloseOpen {
-		return
-	}
-	currentStage := w.currentStageForJob(w.jobCloseAppID)
-	outcome := model.JobOutcome(w.jobCloseOutcome)
-	needsOfferConfirm := outcome.RequiresOfferStage() && currentStage != model.JobStageOffer
+	m := modalTransition()
+	reduceMotion := c.Preferences().ReduceMotion
+	dialogPresent(c.Key("job-close-modal"), &w.jobCloseOpen, motionOfDialog(m), func(backdrop, panel ui.Element, shown, dim float32, closing bool) {
+		currentStage := w.currentStageForJob(w.jobCloseAppID)
+		outcome := model.JobOutcome(w.jobCloseOutcome)
+		needsOfferConfirm := outcome.RequiresOfferStage() && currentStage != model.JobStageOffer
 
-	var dismissed bool
-	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Padding(32, 24).Background(ui.RGBA(24, 24, 24, 0.24))
+		backdrop.Padding(32, 24).Background(ui.RGBA(24, 24, 24, 0.24*dim))
+		from := m.Enter.Scale
+		if closing {
+			from = m.Exit.Scale
+		}
 		panel.Width(480).MaxWidthPercent(100).Radius(24).Clip().
 			Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize).
 			Label("结束流程弹窗")
+		applyDialogPanelMotion(panel, reduceMotion, closing, shown, dim, from, 0, 0)
 		tk.Elevate(panel, boxShadow)
-
-		if panel.Dismissed() {
-			dismissed = true
-		}
 
 		ui.Column(c).FillWidth().Padding(24).Gap(16).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
 				ui.Text(c, "结束求职流程").FontSize(18).FontWeight(700).TextColor(tk.Text)
-				if uiActionIcon(c, iconX(), actionIconProps{Title: "关闭结束流程弹窗"}).Clicked() {
+				if uiActionIcon(c, iconX(), actionIconProps{Title: "关闭结束流程弹窗"}).Clicked() && !closing {
 					w.jobCloseOpen = false
 				}
 			})
@@ -1125,43 +1123,37 @@ func (w *Workbench) renderJobCloseModal(c *ui.Context, tk *uiTokens) {
 			})
 
 			ui.Row(c).Gap(10).Justify(ui.End).AlignSelf(ui.Stretch).Children(func() {
-				if uiButton(c, "取消", buttonProps{Variant: buttonDefault}).Clicked() {
+				if uiButton(c, "取消", buttonProps{Variant: buttonDefault}).Clicked() && !closing {
 					w.jobCloseOpen = false
 				}
-				confirmBtn := uiButton(c, "确认结束流程", buttonProps{Variant: buttonPrimary})
-				if confirmBtn.Clicked() {
+				confirmBtn := uiButton(c, "确认结束流程", buttonProps{Variant: buttonPrimary}).Disabled(closing)
+				if confirmBtn.Clicked() && !closing {
 					w.SubmitJobCloseModal()
 				}
 			})
 		})
 	})
-
-	if dismissed {
-		w.jobCloseOpen = false
-	}
 }
 
 func (w *Workbench) renderJobReopenModal(c *ui.Context, tk *uiTokens) {
-	if !w.jobReopenOpen {
-		return
-	}
-	var dismissed bool
-	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Padding(32, 24).Background(ui.RGBA(24, 24, 24, 0.24))
+	m := modalTransition()
+	reduceMotion := c.Preferences().ReduceMotion
+	dialogPresent(c.Key("job-reopen-modal"), &w.jobReopenOpen, motionOfDialog(m), func(backdrop, panel ui.Element, shown, dim float32, closing bool) {
+		backdrop.Padding(32, 24).Background(ui.RGBA(24, 24, 24, 0.24*dim))
+		from := m.Enter.Scale
+		if closing {
+			from = m.Exit.Scale
+		}
 		panel.Width(440).MaxWidthPercent(100).Radius(24).Clip().
 			Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize).
 			Label("重新开启流程弹窗")
+		applyDialogPanelMotion(panel, reduceMotion, closing, shown, dim, from, 0, 0)
 		tk.Elevate(panel, boxShadow)
-
-		if panel.Dismissed() {
-			dismissed = true
-		}
 
 		ui.Column(c).FillWidth().Padding(24).Gap(16).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
 				ui.Text(c, "重新开启流程").FontSize(18).FontWeight(700).TextColor(tk.Text)
-				if uiActionIcon(c, iconX(), actionIconProps{Title: "关闭重新开启弹窗"}).Clicked() {
+				if uiActionIcon(c, iconX(), actionIconProps{Title: "关闭重新开启弹窗"}).Clicked() && !closing {
 					w.jobReopenOpen = false
 				}
 			})
@@ -1176,17 +1168,13 @@ func (w *Workbench) renderJobReopenModal(c *ui.Context, tk *uiTokens) {
 			})
 
 			ui.Row(c).Gap(12).Justify(ui.End).AlignSelf(ui.Stretch).Children(func() {
-				if uiButton(c, "取消", buttonProps{Variant: buttonDefault}).Clicked() {
+				if uiButton(c, "取消", buttonProps{Variant: buttonDefault}).Clicked() && !closing {
 					w.jobReopenOpen = false
 				}
-				if uiButton(c, "确认重新开启", buttonProps{Variant: buttonPrimary}).Clicked() {
+				if uiButton(c, "确认重新开启", buttonProps{Variant: buttonPrimary}).Disabled(closing).Clicked() && !closing {
 					w.SubmitJobReopenModal()
 				}
 			})
 		})
 	})
-
-	if dismissed {
-		w.jobReopenOpen = false
-	}
 }

@@ -447,7 +447,7 @@ func uiImage(c *ui.Context, src ui.ImageSource, p imageProps) ui.Element {
 			} else {
 				img.MaxWidthPercent(100)
 			}
-			if v.shown && v.index == index {
+			if v.shown && v.index == index && !c.Preferences().ReduceMotion {
 				img.Opacity(0)
 			}
 		}
@@ -489,8 +489,8 @@ var (
 	openSpring  = ui.Animation{Spring: ui.SpringOptions{Stiffness: 304.6, Damping: 29.67, Mass: 1}}
 	resetSpring = ui.Animation{Spring: ui.SpringOptions{Stiffness: 300, Damping: 30, Mass: 1}}
 	pushSpring  = ui.Animation{Spring: ui.SpringOptions{Stiffness: 304.6, Damping: 34.9, Mass: 1}}
-	viewerFade  = ui.Animation{Duration: 150 * time.Millisecond, Ease: easeOut}
-	chromeFade  = ui.Animation{Duration: 200 * time.Millisecond, Ease: easeOut, Delay: 150 * time.Millisecond}
+	viewerFade  = ui.Animation{Duration: 150 * time.Millisecond, Ease: easeOut, NonMotion: true}
+	chromeFade  = ui.Animation{Duration: 200 * time.Millisecond, Ease: easeOut, Delay: 150 * time.Millisecond, NonMotion: true}
 )
 
 type viewerItem struct {
@@ -500,6 +500,7 @@ type viewerItem struct {
 
 type imageViewer struct {
 	open, shown  bool
+	justOpened   bool
 	index        int
 	from         ui.Rect
 	viewport     ui.Rect
@@ -511,7 +512,7 @@ type imageViewer struct {
 }
 
 func (v *imageViewer) openAt(index int, from ui.Rect) {
-	*v = imageViewer{open: true, shown: true, index: index, from: from, viewport: v.viewport, scale: 1, snap: true}
+	*v = imageViewer{open: true, shown: true, justOpened: true, index: index, from: from, viewport: v.viewport, scale: 1, snap: true}
 }
 
 func (v *imageViewer) close() { v.open, v.pendingClick = false, false }
@@ -594,14 +595,27 @@ func (v *imageViewer) build(c *ui.Context, tk *uiTokens, host ui.Element, items 
 	if v.open && v.viewport.W > 0 {
 		target = 1
 	}
+	reduceMotion := c.Preferences().ReduceMotion
+	if v.justOpened {
+		v.justOpened = false
+		if !c.Instant() {
+			host.Jump("viewer-open", 0)
+			host.Jump("viewer-fade", 0)
+			host.Jump("viewer-chrome", 0)
+		}
+	}
 	progress := host.AnimateTo("viewer-open", target, openSpring)
-	if !v.open && progress <= 0.001 {
+	fade := host.AnimateTo("viewer-fade", boolToFloat(v.open), viewerFade)
+	if !v.open && progress <= 0.001 && fade <= 0.001 {
 		v.shown = false
 		return
 	}
-	fade := host.AnimateTo("viewer-fade", boolToFloat(v.open), viewerFade)
-	chrome := host.AnimateTo("viewer-chrome", boolToFloat(v.open && v.viewport.W > 0), chromeFade)
-	if !v.open {
+	chromeAnim := chromeFade
+	if reduceMotion {
+		chromeAnim = viewerFade
+	}
+	chrome := host.AnimateTo("viewer-chrome", boolToFloat(v.open && v.viewport.W > 0), chromeAnim)
+	if !v.open && !reduceMotion {
 		chrome = 0
 	}
 	if v.pendingClick && host.AnimateTo("viewer-click", 0, ui.Animation{Duration: doubleClickHold}) == 0 {
@@ -635,11 +649,17 @@ func (v *imageViewer) build(c *ui.Context, tk *uiTokens, host ui.Element, items 
 		final = v.from
 	}
 	shown := lerpRect(v.from, final, progress)
+	if reduceMotion && v.viewport.W > 0 {
+		shown = final
+	}
 	onScreen := ui.Rect{X: v.viewport.W/2 + v.x - effW/2, Y: v.viewport.H/2 + v.y - effH/2, W: effW, H: effH}
 
 	ui.Overlay(c, func() {
 		layer := ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).
 			Background(tk.BgLayout.Alpha(0.9 * fade)).Cursor(ui.CursorDefault)
+		if !v.open {
+			layer.IgnoreInput(true).AccessHidden(true)
+		}
 		if b := layer.Bounds(); b.W > 0 && b != v.viewport {
 			v.viewport = b
 			c.Invalidate()
@@ -669,10 +689,15 @@ func (v *imageViewer) build(c *ui.Context, tk *uiTokens, host ui.Element, items 
 		usedChrome := false
 		layer.Children(func() {
 			k := switchFromScale + (1-switchFromScale)*arrival
+			imgOpacity := min(float32(1), arrival*2)
+			if reduceMotion {
+				k = 1
+				imgOpacity *= fade
+			}
 			ui.Image(c.Key(v.index), item.src).Absolute().Left(shown.X).Top(shown.Y).Size(shown.W, shown.H).
-				Fit(ui.Cover).Rotate(angle).Scale(k, k).Opacity(min(1, arrival*2)).
+				Fit(ui.Cover).Rotate(angle).Scale(k, k).Opacity(imgOpacity).
 				Label("Image preview").IgnoreInput(true)
-			ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Opacity(chrome).IgnoreInput(chrome == 0).
+			ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Opacity(chrome).IgnoreInput(chrome == 0 || !v.open).
 				Children(func() { usedChrome = v.chrome(c, tk, items, fit) })
 		})
 

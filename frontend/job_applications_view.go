@@ -530,26 +530,24 @@ func (w *Workbench) renderJobPaginationBar(c *ui.Context, tk *uiTokens) {
 }
 
 func (w *Workbench) renderJobCreateModal(c *ui.Context, tk *uiTokens) {
-	if !w.jobCreateOpen {
-		return
-	}
-	var dismissed bool
-	open := true
-	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
-		backdrop.Padding(32, 24).Background(tk.BgContainer.Alpha(0.6))
+	m := modalTransition()
+	reduceMotion := c.Preferences().ReduceMotion
+	dialogPresent(c.Key("job-create-modal"), &w.jobCreateOpen, motionOfDialog(m), func(backdrop, panel ui.Element, shown, dim float32, closing bool) {
+		backdrop.Padding(32, 24).Background(tk.BgContainer.Alpha(0.6 * dim))
+		from := m.Enter.Scale
+		if closing {
+			from = m.Exit.Scale
+		}
 		panel.Width(560).MaxWidthPercent(100).MaxHeightPercent(100).Radius(12).Clip().
 			Background(tk.BgElevated).Border(1, tk.BorderSecondary).TextColor(tk.Text).FontSize(tk.FontSize).
 			Label("新增投递弹窗")
+		applyDialogPanelMotion(panel, reduceMotion, closing, shown, dim, from, 0, 0)
 		tk.Elevate(panel, boxShadow)
-
-		if panel.Dismissed() {
-			dismissed = true
-		}
 
 		ui.Column(c).FillWidth().Padding(20, 24).Gap(14).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
 				ui.Text(c, "新增投递记录").FontSize(17).FontWeight(700).TextColor(tk.Text)
-				if uiActionIcon(c, iconX(), actionIconProps{Title: "关闭新增投递弹窗"}).Clicked() {
+				if uiActionIcon(c, iconX(), actionIconProps{Title: "关闭新增投递弹窗"}).Clicked() && !closing {
 					w.jobCreateOpen = false
 				}
 			})
@@ -620,17 +618,14 @@ func (w *Workbench) renderJobCreateModal(c *ui.Context, tk *uiTokens) {
 			}).MaxHeight(400)
 
 			ui.Row(c).Gap(10).Justify(ui.End).AlignSelf(ui.Stretch).Children(func() {
-				if uiButton(c, "取消", buttonProps{Variant: buttonDefault}).Clicked() {
+				if uiButton(c, "取消", buttonProps{Variant: buttonDefault}).Clicked() && !closing {
 					w.jobCreateOpen = false
 				}
-				submit := uiButton(c, "确认创建", buttonProps{Variant: buttonPrimary}).Disabled(w.jobCreatePending)
-				if submit.Clicked() {
+				submit := uiButton(c, "确认创建", buttonProps{Variant: buttonPrimary}).Disabled(w.jobCreatePending || closing)
+				if submit.Clicked() && !closing {
 					w.SubmitJobCreateModal()
 				}
 			})
 		})
 	})
-	if dismissed {
-		w.jobCreateOpen = false
-	}
 }

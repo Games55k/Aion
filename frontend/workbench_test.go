@@ -4527,6 +4527,7 @@ func TestInputPlaceholderHidesOnFocus(t *testing.T) {
 
 	wb.OpenCreateTaskModal(model.Planned)
 	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
 	assertPlaceholderHides("新建任务描述输入框", "新建任务标签输入框")
 }
 

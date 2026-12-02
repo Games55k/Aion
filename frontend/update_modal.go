@@ -93,14 +93,36 @@ func (w *Workbench) renderSidebarUpdateButton(c *ui.Context, tk *uiTokens, info 
 	b.Children(func() {
 		uiIconBox(c, iconCircleArrowUp(), fg)
 	})
+	if rect := b.Bounds(); rect.W > 0 && rect.H > 0 {
+		w.updateBtnRect = rect
+	}
+	if !w.updateModalOpen && w.updateModalRestoreFocus {
+		w.updateModalRestoreFocus = false
+		b.Focus()
+	}
 	uiTooltip(c, b, tip)
 	if b.Clicked() {
+		w.updateModalFromBadge = true
 		w.OpenUpdateModal()
 	}
 }
 
+type updateModalOriginState struct {
+	wasOpen   bool
+	fromBadge bool
+}
+
 func (w *Workbench) renderUpdateModal(c *ui.Context, tk *uiTokens) {
 	m := modalTransition()
+	reduceMotion := c.Preferences().ReduceMotion
+	originHost := ui.Box(c.Key("update-modal-origin")).Absolute().Size(0, 0)
+	originSt := ui.Local(originHost, "origin", func() updateModalOriginState { return updateModalOriginState{} })
+	if w.updateModalOpen && !originSt.wasOpen {
+		originSt.fromBadge = w.updateModalFromBadge
+	}
+	originSt.wasOpen = w.updateModalOpen
+
+	wasOpen := w.updateModalOpen
 	dialogPresent(c.Key("update-modal"), &w.updateModalOpen, motionOfDialog(m), func(backdrop, panel ui.Element, shown, dim float32, closing bool) {
 		info := w.UpdateCapability()
 		canCheck, canOpenURL := w.updateActionsReady()
@@ -113,10 +135,21 @@ func (w *Workbench) renderUpdateModal(c *ui.Context, tk *uiTokens) {
 		if closing {
 			from = m.Exit.Scale
 		}
-		scale := from + (1-from)*shown
+		var dx, dy float32
+		if originSt.fromBadge && w.updateBtnRect.W > 0 && w.updateBtnRect.H > 0 && w.windowBounds.W > 0 && w.windowBounds.H > 0 {
+			btnCX := w.updateBtnRect.X + w.updateBtnRect.W/2
+			btnCY := w.updateBtnRect.Y + w.updateBtnRect.H/2
+			winCX := w.windowBounds.X + w.windowBounds.W/2
+			winCY := w.windowBounds.Y + w.windowBounds.H/2
+			dx = max(-180, min(180, (btnCX-winCX)*0.38))
+			dy = max(-140, min(140, (btnCY-winCY)*0.38))
+			if !closing {
+				from = 0.88
+			}
+		}
 		panel.Width(540).MaxWidthPercent(100).MaxHeightPercent(100).Radius(24).Clip().
-			Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize).
-			Scale(scale, scale).Opacity(shown)
+			Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize)
+		applyDialogPanelMotion(panel, reduceMotion, closing, shown, dim, from, dx, dy)
 		tk.Elevate(panel, boxShadow)
 
 		panel.Children(func() {
@@ -244,14 +277,14 @@ func (w *Workbench) renderUpdateModal(c *ui.Context, tk *uiTokens) {
 						info.Status != UpdateChecking {
 						if uiButton(c.Key("update-skip-btn"), "跳过此版本", buttonProps{
 							Variant: buttonText,
-						}).Disabled(!w.canSkipUpdate()).Clicked() {
+						}).Disabled(!w.canSkipUpdate() || closing).Clicked() && !closing {
 							w.SkipUpdateVersion(info.AvailableVersion)
 						}
 					}
 					if info.IsDev || curVer == "" || !info.CanSelfUpdate || info.Status == UpdateError {
 						if uiButton(c.Key("update-modal-releases-btn"), "前往 Releases 下载", buttonProps{
 							Variant: buttonDefault,
-						}).Disabled(!canOpenURL).Clicked() {
+						}).Disabled(!canOpenURL || closing).Clicked() && !closing {
 							w.OpenReleasesPage()
 						}
 					}
@@ -263,41 +296,41 @@ func (w *Workbench) renderUpdateModal(c *ui.Context, tk *uiTokens) {
 					case info.IsDev || curVer == "" || !info.CanSelfUpdate:
 						if uiButton(c.Key("update-close-btn"), "关闭", buttonProps{
 							Variant: buttonPrimary,
-						}).Clicked() {
+						}).Disabled(closing).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 					case info.Status == UpdateReady || installedVer != "":
 						if uiButton(c.Key("update-later-relaunch-btn"), "稍后", buttonProps{
 							Variant: buttonDefault,
-						}).Clicked() {
+						}).Disabled(closing).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 						if uiButton(c.Key("update-relaunch-btn"), "立即重启", buttonProps{
 							Variant: buttonPrimary,
-						}).Disabled(!w.canRelaunchUpdate()).Clicked() {
+						}).Disabled(!w.canRelaunchUpdate() || closing).Clicked() && !closing {
 							w.RelaunchToUpdate()
 						}
 					case info.Status == UpdateDownloading:
 						if uiButton(c.Key("update-cancel-download-btn"), "取消下载", buttonProps{
 							Variant: buttonDefault,
-						}).Disabled(!w.canCancelUpdate()).Clicked() {
+						}).Disabled(!w.canCancelUpdate() || closing).Clicked() && !closing {
 							w.CancelUpdate()
 						}
 						if uiButton(c.Key("update-bg-download-btn"), "后台下载", buttonProps{
 							Variant: buttonPrimary,
-						}).Clicked() {
+						}).Disabled(closing).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 					case info.Status == UpdateInstalling:
 						if uiButton(c.Key("update-bg-install-btn"), "后台继续", buttonProps{
 							Variant: buttonPrimary,
-						}).Clicked() {
+						}).Disabled(closing).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 					case info.Status == UpdateChecking:
 						if uiButton(c.Key("update-cancel-check-btn"), "取消", buttonProps{
 							Variant: buttonDefault,
-						}).Clicked() {
+						}).Disabled(closing).Clicked() && !closing {
 							w.CancelUpdate()
 							w.CloseUpdateModal()
 						}
@@ -305,66 +338,70 @@ func (w *Workbench) renderUpdateModal(c *ui.Context, tk *uiTokens) {
 						if availVer != "" && w.canInstallUpdate() {
 							if uiButton(c.Key("update-error-recheck-btn"), "重新检查", buttonProps{
 								Variant: buttonDefault,
-							}).Disabled(!canCheck).Clicked() {
+							}).Disabled(!canCheck || closing).Clicked() && !closing {
 								w.CheckForUpdates()
 							}
 							if uiButton(c.Key("update-retry-install-btn"), "重试安装", buttonProps{
 								Variant: buttonPrimary,
-							}).Clicked() {
+							}).Disabled(closing).Clicked() && !closing {
 								w.InstallUpdate()
 							}
 						} else {
 							if uiButton(c.Key("update-retry-btn"), "重试", buttonProps{
 								Variant: buttonDefault,
-							}).Disabled(!canCheck).Clicked() {
+							}).Disabled(!canCheck || closing).Clicked() && !closing {
 								w.CheckForUpdates()
 							}
 							if uiButton(c.Key("update-error-close-btn"), "关闭", buttonProps{
 								Variant: buttonPrimary,
-							}).Clicked() {
+							}).Disabled(closing).Clicked() && !closing {
 								w.CloseUpdateModal()
 							}
 						}
 					case availVer != "":
 						if uiButton(c.Key("update-remind-later-btn"), "稍后提醒", buttonProps{
 							Variant: buttonDefault,
-						}).Clicked() {
+						}).Disabled(closing).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 						if uiButton(c.Key("update-install-btn"), "下载并安装", buttonProps{
 							Variant: buttonPrimary,
-						}).Disabled(!w.canInstallUpdate()).Clicked() {
+						}).Disabled(!w.canInstallUpdate() || closing).Clicked() && !closing {
 							w.InstallUpdate()
 						}
 					case info.Status == UpdateUpToDate:
 						if uiButton(c.Key("update-recheck-btn"), "重新检查", buttonProps{
 							Variant: buttonDefault,
-						}).Disabled(!canCheck).Clicked() {
+						}).Disabled(!canCheck || closing).Clicked() && !closing {
 							w.CheckForUpdates()
 						}
 						if uiButton(c.Key("update-ok-btn"), "好", buttonProps{
 							Variant: buttonPrimary,
-						}).Clicked() {
+						}).Disabled(closing).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 					default:
 						if uiButton(c.Key("update-idle-close-btn"), "关闭", buttonProps{
 							Variant: buttonDefault,
-						}).Clicked() {
+						}).Disabled(closing).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 						if uiButton(c.Key("update-idle-check-btn"), "检查更新", buttonProps{
 							Variant: buttonPrimary,
-						}).Disabled(!canCheck).Clicked() {
+						}).Disabled(!canCheck || closing).Clicked() && !closing {
 							w.CheckForUpdates()
 						}
 					}
 				})
 			})
 
-			if dialogCloseButton(c, tk, 18).Absolute().Top(16).Right(16).Radius(12).Clicked() {
+			if dialogCloseButton(c, tk, 18).Absolute().Top(16).Right(16).Radius(12).Clicked() && !closing {
 				w.CloseUpdateModal()
 			}
 		})
 	})
+	if wasOpen && !w.updateModalOpen && w.updateModalFromBadge {
+		w.updateModalRestoreFocus = true
+		w.updateModalFromBadge = false
+	}
 }
