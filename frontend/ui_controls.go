@@ -110,7 +110,8 @@ func buttonColors(tk *uiTokens, v buttonVariant, s buttonState) (bg, border, fg 
 		return pick(ui.Transparent, tk.FillTertiary, tk.FillSecondary), ui.Transparent, tk.Text
 	default:
 		bg = pick(tk.FillTertiary, tk.FillSecondary, tk.Fill)
-		return bg, ui.Transparent, tk.Text
+		border = pick(tk.BorderSecondary, tk.Border, tk.Border)
+		return bg, border, tk.Text
 	}
 }
 

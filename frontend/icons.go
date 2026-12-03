@@ -40,13 +40,19 @@ var (
 )
 
 func loadIcon(name, shapes string) *ui.SVG {
+	return loadIconWithStroke(name, "1.5", shapes)
+}
+
+func loadIconWithStroke(name, strokeWidth, shapes string) *ui.SVG {
 	iconMu.Lock()
 	defer iconMu.Unlock()
-	if svg, ok := iconCache[name]; ok {
+	key := name + "@" + strokeWidth
+	if svg, ok := iconCache[key]; ok {
 		return svg
 	}
-	svg := ui.MustParseSVG([]byte(svgOpen + shapes + svgClose))
-	iconCache[name] = svg
+	open := strings.Replace(svgOpen, `stroke-width="1.5"`, `stroke-width="`+strokeWidth+`"`, 1)
+	svg := ui.MustParseSVG([]byte(open + shapes + svgClose))
+	iconCache[key] = svg
 	return svg
 }
 
@@ -197,8 +203,16 @@ func iconCircleArrowUp() *ui.SVG {
 	return loadIcon("circle-arrow-up", `<circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/>`)
 }
 
+func iconCircleArrowUpMedium() *ui.SVG {
+	return loadIconWithStroke("circle-arrow-up", "2", `<circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4"/><path d="M12 16V8"/>`)
+}
+
 func iconCircleCheck() *ui.SVG {
 	return loadIcon("circle-check", `<circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/>`)
+}
+
+func iconCircleCheckMedium() *ui.SVG {
+	return loadIconWithStroke("circle-check", "2", `<circle cx="12" cy="12" r="10"/><path d="m16 9-5.5 5.5L8 12"/>`)
 }
 
 func iconCircleDashed() *ui.SVG {
@@ -207,6 +221,10 @@ func iconCircleDashed() *ui.SVG {
 
 func iconCircleX() *ui.SVG {
 	return loadIcon("circle-x", `<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>`)
+}
+
+func iconCircleXMedium() *ui.SVG {
+	return loadIconWithStroke("circle-x", "2", `<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>`)
 }
 
 func iconCode() *ui.SVG {
@@ -271,6 +289,10 @@ func iconImage() *ui.SVG {
 
 func iconInfo() *ui.SVG {
 	return loadIcon("info", `<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>`)
+}
+
+func iconInfoMedium() *ui.SVG {
+	return loadIconWithStroke("info", "2", `<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>`)
 }
 
 func iconLayers() *ui.SVG {
@@ -369,12 +391,20 @@ func iconTriangleAlert() *ui.SVG {
 	return loadIcon("triangle-alert", `<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>`)
 }
 
+func iconTriangleAlertMedium() *ui.SVG {
+	return loadIconWithStroke("triangle-alert", "2", `<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>`)
+}
+
 func iconUpload() *ui.SVG {
 	return loadIcon("upload", `<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>`)
 }
 
 func iconX() *ui.SVG {
 	return loadIcon("x", `<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`)
+}
+
+func iconXMedium() *ui.SVG {
+	return loadIconWithStroke("x", "1.85", `<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`)
 }
 
 func iconZoomIn() *ui.SVG {
