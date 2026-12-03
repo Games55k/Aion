@@ -107,7 +107,7 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 
 						ui.Row(c).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
 							beforeEn := w.backupEnabled
-							uiSwitch(c.Key("backup-enabled-switch"), &w.backupEnabled).
+							uiSwitch(c.Key("backup-enabled-switch"), &w.backupEnabled, switchProps{}).
 								Label("启用自动备份开关")
 							if w.backupEnabled != beforeEn {
 								w.SaveBackupPolicy()
@@ -124,9 +124,10 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 						ui.Text(c, "最近备份 · "+lastSuccessStr).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
 
 						if uiButton(c, "立即检查到期备份", buttonProps{
-							Variant: buttonText,
-							Size:    sizeSmall,
-						}).Disabled(w.IsBusy()).Clicked() {
+							Variant:  buttonText,
+							Size:     sizeSmall,
+							Disabled: w.IsBusy(),
+						}).Clicked() {
 							w.RunDueBackupNow()
 						}
 					})
@@ -179,8 +180,9 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 							})
 
 							if uiButton(c, "选择目录...", buttonProps{
-								Variant: buttonDefault,
-							}).Disabled(w.IsBusy()).Clicked() {
+								Variant:  buttonDefault,
+								Disabled: w.IsBusy(),
+							}).Clicked() {
 								if pick := w.host.PickDirectory; pick != nil {
 									curDir := w.backupDirInput
 									w.runDialog(func() func() {
@@ -270,9 +272,10 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 													}
 												}
 												if uiButton(c.Key("restore-bk-"+keySuffix), "恢复", buttonProps{
-													Variant: buttonText,
-													Size:    sizeSmall,
-												}).Disabled(w.IsBusy()).Label("恢复备份 " + baseName).Clicked() {
+													Variant:  buttonText,
+													Size:     sizeSmall,
+													Disabled: w.IsBusy(),
+												}).Label("恢复备份 " + baseName).Clicked() {
 													if w.IsBusy() {
 														return
 													}
@@ -298,8 +301,9 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 
 						ui.Row(c.Key("settings-manual-actions")).Gap(12).AlignItems(ui.Center).Children(func() {
 							if uiButton(c, "从备份包恢复 (.zip)...", buttonProps{
-								Variant: buttonDefault,
-							}).Disabled(w.IsBusy()).Clicked() {
+								Variant:  buttonDefault,
+								Disabled: w.IsBusy(),
+							}).Clicked() {
 								if w.IsBusy() {
 									return
 								}
@@ -320,8 +324,9 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 							}
 
 							if uiButton(c, "导出完整备份 (.zip)", buttonProps{
-								Variant: buttonPrimary,
-							}).Disabled(w.IsBusy()).Clicked() {
+								Variant:  buttonPrimary,
+								Disabled: w.IsBusy(),
+							}).Clicked() {
 								w.PickAndExportManualBackup()
 							}
 						})
@@ -389,9 +394,9 @@ func (w *Workbench) renderSettingsModulesCard(c *ui.Context, tk *uiTokens) {
 							ui.Text(c, "至少保留一个模块").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
 						}
 						checked := visible
-						uiSwitch(c.Key("module-switch-"+m.ID), &checked).
-							Label("显示模块 " + m.Name).
-							Disabled(lockedLast)
+						uiSwitch(c.Key("module-switch-"+m.ID), &checked, switchProps{
+							Disabled: lockedLast,
+						}).Label("显示模块 " + m.Name)
 						if checked != visible {
 							w.SetModuleVisible(m.ID, checked)
 						}
@@ -489,7 +494,7 @@ func (w *Workbench) renderSettingsUpdatesCard(c *ui.Context, tk *uiTokens) {
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Text(c, "自动检查").FontSize(14).TextColor(tk.TextSecondary)
 				beforeAuto := w.updateCheckEnabled
-				uiSwitch(c.Key("update-auto-check-switch"), &w.updateCheckEnabled).
+				uiSwitch(c.Key("update-auto-check-switch"), &w.updateCheckEnabled, switchProps{}).
 					Label("自动检查更新开关")
 				if w.updateCheckEnabled != beforeAuto {
 					w.SaveUpdateCheckPolicy()
@@ -503,9 +508,10 @@ func (w *Workbench) renderSettingsUpdatesCard(c *ui.Context, tk *uiTokens) {
 
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 				fbBtn := uiButton(c.Key("settings-feedback-btn"), "", buttonProps{
-					Variant: buttonText,
-					Size:    sizeSmall,
-				}).Disabled(!canOpenURL).Label("在设置中提交问题反馈")
+					Variant:  buttonText,
+					Size:     sizeSmall,
+					Disabled: !canOpenURL,
+				}).Label("在设置中提交问题反馈")
 				fbBtn.Children(func() {
 					ui.Icon(c, iconMessageSquare()).FontSize(14)
 					ui.Text(c, "问题反馈").SingleLine()
@@ -514,9 +520,10 @@ func (w *Workbench) renderSettingsUpdatesCard(c *ui.Context, tk *uiTokens) {
 					w.OpenFeedbackPage()
 				}
 				if uiButton(c, "前往 Releases 下载", buttonProps{
-					Variant: buttonText,
-					Size:    sizeSmall,
-				}).Disabled(!canOpenURL).Clicked() {
+					Variant:  buttonText,
+					Size:     sizeSmall,
+					Disabled: !canOpenURL,
+				}).Clicked() {
 					w.OpenReleasesPage()
 				}
 				if hasSidebarUpdateIndicator(info) {
@@ -539,9 +546,10 @@ func (w *Workbench) renderSettingsUpdatesCard(c *ui.Context, tk *uiTokens) {
 					checkVariant = buttonDefault
 				}
 				if uiButton(c, "检查更新", buttonProps{
-					Variant: checkVariant,
-					Size:    sizeSmall,
-				}).Disabled(!canCheck).Clicked() {
+					Variant:  checkVariant,
+					Size:     sizeSmall,
+					Disabled: !canCheck,
+				}).Clicked() {
 					w.CheckForUpdatesAndShow()
 				}
 			})
@@ -552,8 +560,9 @@ func (w *Workbench) renderSettingsUpdatesCard(c *ui.Context, tk *uiTokens) {
 			ui.Box(c).Width(200).Children(func() {
 				beforeInt := w.updateCheckIntervalSelect
 				uiSelect(c.Key("update-check-interval-select"), &w.updateCheckIntervalSelect, selectProps{
-					Options: withCurrentOption(updateCheckIntervalOptions, w.updateCheckIntervalSelect, intervalLabel(parseIntervalOption(w.updateCheckIntervalSelect))),
-				}).Label("自动检查频率选择").Disabled(!w.updateCheckEnabled)
+					Options:  withCurrentOption(updateCheckIntervalOptions, w.updateCheckIntervalSelect, intervalLabel(parseIntervalOption(w.updateCheckIntervalSelect))),
+					Disabled: !w.updateCheckEnabled,
+				}).Label("自动检查频率选择")
 				if w.updateCheckIntervalSelect != beforeInt {
 					w.SaveUpdateCheckPolicy()
 				}

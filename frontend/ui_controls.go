@@ -17,9 +17,17 @@ const (
 )
 
 type buttonProps struct {
-	Variant buttonVariant
-	Size    uiSize
-	Danger  bool
+	Variant  buttonVariant
+	Size     uiSize
+	Danger   bool
+	Disabled bool
+}
+
+func interactiveCursor(disabled bool) ui.Cursor {
+	if disabled {
+		return ui.CursorDefault
+	}
+	return ui.CursorPointer
 }
 
 type buttonMetrics struct {
@@ -40,9 +48,12 @@ func styleButton(c *ui.Context, b ui.Element, label string, p buttonProps) ui.El
 	tk := tokensOf(c)
 	m, radius := buttonSize(tk, p.Size)
 
+	if p.Disabled {
+		b.Disabled(true)
+	}
 	b.Height(m.height).PaddingX(m.paddingX).Gap(6).Radius(radius).
 		FontSize(m.fontSize).FontWeight(500).
-		Cursor(ui.CursorPointer).Transition(buttonTransition)
+		Cursor(interactiveCursor(b.IsDisabled())).Transition(buttonTransition)
 
 	bg, border, fg := buttonColors(tk, p.Variant, stateOfButton(b))
 	if p.Danger {
@@ -128,9 +139,10 @@ func dangerButtonColors(tk *uiTokens, v buttonVariant, s buttonState) (bg, borde
 }
 
 type actionIconProps struct {
-	Active bool
-	Danger bool
-	Title  string
+	Active   bool
+	Danger   bool
+	Disabled bool
+	Title    string
 }
 
 func uiActionIcon(c *ui.Context, svg *ui.SVG, p actionIconProps) ui.Element {
@@ -145,8 +157,11 @@ func styleActionIcon(c *ui.Context, b ui.Element, svg *ui.SVG, p actionIconProps
 		glyph  float32 = 18
 	)
 
+	if p.Disabled {
+		b.Disabled(true)
+	}
 	b.Size(box, box).Radius(radius).
-		Cursor(ui.CursorPointer).Transition(buttonTransition)
+		Cursor(interactiveCursor(b.IsDisabled())).Transition(buttonTransition)
 	if p.Title != "" {
 		b.Label(p.Title)
 		uiTooltip(c, b, p.Title)
@@ -467,7 +482,8 @@ func uiSegmented(c *ui.Context, selected *int, options []segmentedOption, p segm
 	track.Children(func() {
 		for i, option := range options {
 			seg := parts.Segment(i).Height(height).PaddingX(padding).Gap(gap).Radius(40).
-				FontSize(fontSize).FontWeight(500).Cursor(ui.CursorPointer)
+				FontSize(fontSize).FontWeight(500)
+			seg.Cursor(interactiveCursor(seg.IsDisabled()))
 			text := tk.TextSecondary
 			if i == *selected || seg.Hovered() {
 				text = tk.Text
@@ -511,7 +527,8 @@ func uiCheckbox(c *ui.Context, checked *bool, label string) ui.Element {
 	if *checked {
 		state = ui.CheckOn
 	}
-	row := ui.CheckboxStateBase(c, &state).Gap(12).Cursor(ui.CursorPointer)
+	row := ui.CheckboxStateBase(c, &state).Gap(12)
+	row.Cursor(interactiveCursor(row.IsDisabled()))
 	if row.Changed() {
 		*checked = state == ui.CheckOn
 	}
@@ -542,7 +559,11 @@ func uiCheckbox(c *ui.Context, checked *bool, label string) ui.Element {
 
 var switchTransition = ui.ElementTransition{Duration: 200 * time.Millisecond, Ease: easeOut, Colors: true}
 
-func uiSwitch(c *ui.Context, on *bool) ui.Element {
+type switchProps struct {
+	Disabled bool
+}
+
+func uiSwitch(c *ui.Context, on *bool, p switchProps) ui.Element {
 	tk := tokensOf(c)
 	const (
 		w               float32 = 44
@@ -554,9 +575,14 @@ func uiSwitch(c *ui.Context, on *bool) ui.Element {
 	)
 
 	track := ui.SwitchBase(c, on).Size(w, h).Padding(2).Radius(40).
-		Cursor(ui.CursorPointer).Transition(switchTransition)
+		Transition(switchTransition)
+	if p.Disabled {
+		track.Disabled(true)
+	}
+	disabled := track.IsDisabled()
+	track.Cursor(interactiveCursor(disabled))
 
-	hovered, pressed := track.Hovered() && !track.IsDisabled(), track.Pressed()
+	hovered, pressed := track.Hovered() && !disabled, track.Pressed()
 	bg := tk.Fill
 	switch {
 	case *on && hovered:

@@ -448,10 +448,11 @@ func (w *Workbench) renderTaskDetailModal(c *ui.Context, tk *uiTokens) {
 						// Delete & Close Buttons
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 							if uiButton(c, "移入回收站", buttonProps{
-								Variant: buttonDefault,
-								Size:    sizeSmall,
-								Danger:  true,
-							}).Disabled(deleting).Label("将任务移入回收站").Clicked() {
+								Variant:  buttonDefault,
+								Size:     sizeSmall,
+								Danger:   true,
+								Disabled: deleting,
+							}).Label("将任务移入回收站").Clicked() {
 								w.SoftDeleteTask(t.ID)
 								return
 							}
@@ -1038,9 +1039,10 @@ func (w *Workbench) renderSubtasksSection(c *ui.Context, tk *uiTokens, t model.T
 								}
 							})
 							if uiButton(c.Key("save-sub-"+keyID), "保存", buttonProps{
-								Variant: buttonPrimary,
-								Size:    sizeSmall,
-							}).Disabled(strings.TrimSpace(w.editingSubtaskTitle) == "").Label("保存子任务 " + sub.Title).Clicked() {
+								Variant:  buttonPrimary,
+								Size:     sizeSmall,
+								Disabled: strings.TrimSpace(w.editingSubtaskTitle) == "",
+							}).Label("保存子任务 " + sub.Title).Clicked() {
 								saveEdited()
 							}
 							if uiButton(c.Key("cancel-sub-"+keyID), "取消", buttonProps{
@@ -1128,9 +1130,10 @@ func (w *Workbench) renderSubtasksSection(c *ui.Context, tk *uiTokens, t model.T
 				addSubtask()
 			}
 			if uiButton(c, "添加子任务", buttonProps{
-				Variant: buttonDefault,
-				Size:    sizeSmall,
-			}).Disabled(strings.TrimSpace(w.newSubtaskTitle) == "").Clicked() {
+				Variant:  buttonDefault,
+				Size:     sizeSmall,
+				Disabled: strings.TrimSpace(w.newSubtaskTitle) == "",
+			}).Clicked() {
 				addSubtask()
 			}
 		})
@@ -1150,9 +1153,10 @@ func (w *Workbench) renderAttachmentsSection(c *ui.Context, tk *uiTokens) {
 			})
 
 			if uiButton(c, "+ 导入附件", buttonProps{
-				Variant: buttonDefault,
-				Size:    sizeSmall,
-			}).Disabled(w.IsBusy()).Clicked() {
+				Variant:  buttonDefault,
+				Size:     sizeSmall,
+				Disabled: w.IsBusy(),
+			}).Clicked() {
 				w.PickAndImportAttachmentsToSelectedTask()
 			}
 		})
@@ -1263,9 +1267,10 @@ func (w *Workbench) renderAttachmentsSection(c *ui.Context, tk *uiTokens) {
 						}
 
 						if uiButton(c.Key("export-att-"+att.ID), "另存为", buttonProps{
-							Variant: buttonDefault,
-							Size:    sizeSmall,
-						}).Disabled(w.IsBusy()).Label("导出附件 " + att.Name).Clicked() {
+							Variant:  buttonDefault,
+							Size:     sizeSmall,
+							Disabled: w.IsBusy(),
+						}).Label("导出附件 " + att.Name).Clicked() {
 							w.PickAndExportAttachment(att)
 						}
 

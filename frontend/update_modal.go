@@ -276,15 +276,17 @@ func (w *Workbench) renderUpdateModal(c *ui.Context, tk *uiTokens) {
 						info.Status != UpdateReady && installedVer == "" &&
 						info.Status != UpdateChecking {
 						if uiButton(c.Key("update-skip-btn"), "跳过此版本", buttonProps{
-							Variant: buttonText,
-						}).Disabled(!w.canSkipUpdate() || closing).Clicked() && !closing {
+							Variant:  buttonText,
+							Disabled: !w.canSkipUpdate() || closing,
+						}).Clicked() && !closing {
 							w.SkipUpdateVersion(info.AvailableVersion)
 						}
 					}
 					if info.IsDev || curVer == "" || !info.CanSelfUpdate || info.Status == UpdateError {
 						if uiButton(c.Key("update-modal-releases-btn"), "前往 Releases 下载", buttonProps{
-							Variant: buttonDefault,
-						}).Disabled(!canOpenURL || closing).Clicked() && !closing {
+							Variant:  buttonDefault,
+							Disabled: !canOpenURL || closing,
+						}).Clicked() && !closing {
 							w.OpenReleasesPage()
 						}
 					}
@@ -295,100 +297,117 @@ func (w *Workbench) renderUpdateModal(c *ui.Context, tk *uiTokens) {
 					switch {
 					case info.IsDev || curVer == "" || !info.CanSelfUpdate:
 						if uiButton(c.Key("update-close-btn"), "关闭", buttonProps{
-							Variant: buttonPrimary,
-						}).Disabled(closing).Clicked() && !closing {
+							Variant:  buttonPrimary,
+							Disabled: closing,
+						}).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 					case info.Status == UpdateReady || installedVer != "":
 						if uiButton(c.Key("update-later-relaunch-btn"), "稍后", buttonProps{
-							Variant: buttonDefault,
-						}).Disabled(closing).Clicked() && !closing {
+							Variant:  buttonDefault,
+							Disabled: closing,
+						}).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 						if uiButton(c.Key("update-relaunch-btn"), "立即重启", buttonProps{
-							Variant: buttonPrimary,
-						}).Disabled(!w.canRelaunchUpdate() || closing).Clicked() && !closing {
+							Variant:  buttonPrimary,
+							Disabled: !w.canRelaunchUpdate() || closing,
+						}).Clicked() && !closing {
 							w.RelaunchToUpdate()
 						}
 					case info.Status == UpdateDownloading:
 						if uiButton(c.Key("update-cancel-download-btn"), "取消下载", buttonProps{
-							Variant: buttonDefault,
-						}).Disabled(!w.canCancelUpdate() || closing).Clicked() && !closing {
+							Variant:  buttonDefault,
+							Disabled: !w.canCancelUpdate() || closing,
+						}).Clicked() && !closing {
 							w.CancelUpdate()
 						}
 						if uiButton(c.Key("update-bg-download-btn"), "后台下载", buttonProps{
-							Variant: buttonPrimary,
-						}).Disabled(closing).Clicked() && !closing {
+							Variant:  buttonPrimary,
+							Disabled: closing,
+						}).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 					case info.Status == UpdateInstalling:
 						if uiButton(c.Key("update-bg-install-btn"), "后台继续", buttonProps{
-							Variant: buttonPrimary,
-						}).Disabled(closing).Clicked() && !closing {
+							Variant:  buttonPrimary,
+							Disabled: closing,
+						}).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 					case info.Status == UpdateChecking:
 						if uiButton(c.Key("update-cancel-check-btn"), "取消", buttonProps{
-							Variant: buttonDefault,
-						}).Disabled(closing).Clicked() && !closing {
+							Variant:  buttonDefault,
+							Disabled: closing,
+						}).Clicked() && !closing {
 							w.CancelUpdate()
 							w.CloseUpdateModal()
 						}
 					case info.Status == UpdateError:
 						if availVer != "" && w.canInstallUpdate() {
 							if uiButton(c.Key("update-error-recheck-btn"), "重新检查", buttonProps{
-								Variant: buttonDefault,
-							}).Disabled(!canCheck || closing).Clicked() && !closing {
+								Variant:  buttonDefault,
+								Disabled: !canCheck || closing,
+							}).Clicked() && !closing {
 								w.CheckForUpdates()
 							}
 							if uiButton(c.Key("update-retry-install-btn"), "重试安装", buttonProps{
-								Variant: buttonPrimary,
-							}).Disabled(closing).Clicked() && !closing {
+								Variant:  buttonPrimary,
+								Disabled: closing,
+							}).Clicked() && !closing {
 								w.InstallUpdate()
 							}
 						} else {
 							if uiButton(c.Key("update-retry-btn"), "重试", buttonProps{
-								Variant: buttonDefault,
-							}).Disabled(!canCheck || closing).Clicked() && !closing {
+								Variant:  buttonDefault,
+								Disabled: !canCheck || closing,
+							}).Clicked() && !closing {
 								w.CheckForUpdates()
 							}
 							if uiButton(c.Key("update-error-close-btn"), "关闭", buttonProps{
-								Variant: buttonPrimary,
-							}).Disabled(closing).Clicked() && !closing {
+								Variant:  buttonPrimary,
+								Disabled: closing,
+							}).Clicked() && !closing {
 								w.CloseUpdateModal()
 							}
 						}
 					case availVer != "":
 						if uiButton(c.Key("update-remind-later-btn"), "稍后提醒", buttonProps{
-							Variant: buttonDefault,
-						}).Disabled(closing).Clicked() && !closing {
+							Variant:  buttonDefault,
+							Disabled: closing,
+						}).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 						if uiButton(c.Key("update-install-btn"), "下载并安装", buttonProps{
-							Variant: buttonPrimary,
-						}).Disabled(!w.canInstallUpdate() || closing).Clicked() && !closing {
+							Variant:  buttonPrimary,
+							Disabled: !w.canInstallUpdate() || closing,
+						}).Clicked() && !closing {
 							w.InstallUpdate()
 						}
 					case info.Status == UpdateUpToDate:
 						if uiButton(c.Key("update-recheck-btn"), "重新检查", buttonProps{
-							Variant: buttonDefault,
-						}).Disabled(!canCheck || closing).Clicked() && !closing {
+							Variant:  buttonDefault,
+							Disabled: !canCheck || closing,
+						}).Clicked() && !closing {
 							w.CheckForUpdates()
 						}
 						if uiButton(c.Key("update-ok-btn"), "好", buttonProps{
-							Variant: buttonPrimary,
-						}).Disabled(closing).Clicked() && !closing {
+							Variant:  buttonPrimary,
+							Disabled: closing,
+						}).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 					default:
 						if uiButton(c.Key("update-idle-close-btn"), "关闭", buttonProps{
-							Variant: buttonDefault,
-						}).Disabled(closing).Clicked() && !closing {
+							Variant:  buttonDefault,
+							Disabled: closing,
+						}).Clicked() && !closing {
 							w.CloseUpdateModal()
 						}
 						if uiButton(c.Key("update-idle-check-btn"), "检查更新", buttonProps{
-							Variant: buttonPrimary,
-						}).Disabled(!canCheck || closing).Clicked() && !closing {
+							Variant:  buttonPrimary,
+							Disabled: !canCheck || closing,
+						}).Clicked() && !closing {
 							w.CheckForUpdates()
 						}
 					}

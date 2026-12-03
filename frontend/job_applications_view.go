@@ -516,16 +516,14 @@ func (w *Workbench) renderJobPaginationBar(c *ui.Context, tk *uiTokens) {
 		ui.Text(c, fmt.Sprintf("第 %d / %d 页 · 共 %d 条记录", page+1, totalPages, len(w.filteredJobApps))).
 			FontSize(12).TextColor(tk.TextSecondary).SingleLine()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			prevBtn := uiButton(c, "上一页", buttonProps{Variant: buttonDefault, Size: sizeSmall})
-			if page <= 0 {
-				prevBtn.Disabled(true)
-			} else if prevBtn.Clicked() {
+			prevDisabled := page <= 0
+			prevBtn := uiButton(c, "上一页", buttonProps{Variant: buttonDefault, Size: sizeSmall, Disabled: prevDisabled})
+			if !prevDisabled && prevBtn.Clicked() {
 				w.SetJobPage(page - 1)
 			}
-			nextBtn := uiButton(c, "下一页", buttonProps{Variant: buttonDefault, Size: sizeSmall})
-			if page >= totalPages-1 {
-				nextBtn.Disabled(true)
-			} else if nextBtn.Clicked() {
+			nextDisabled := page >= totalPages-1
+			nextBtn := uiButton(c, "下一页", buttonProps{Variant: buttonDefault, Size: sizeSmall, Disabled: nextDisabled})
+			if !nextDisabled && nextBtn.Clicked() {
 				w.SetJobPage(page + 1)
 			}
 		})
@@ -624,7 +622,7 @@ func (w *Workbench) renderJobCreateModal(c *ui.Context, tk *uiTokens) {
 				if uiButton(c, "取消", buttonProps{Variant: buttonDefault}).Clicked() && !closing {
 					w.jobCreateOpen = false
 				}
-				submit := uiButton(c, "确认创建", buttonProps{Variant: buttonPrimary}).Disabled(w.jobCreatePending || closing)
+				submit := uiButton(c, "确认创建", buttonProps{Variant: buttonPrimary, Disabled: w.jobCreatePending || closing})
 				if submit.Clicked() && !closing {
 					w.SubmitJobCreateModal()
 				}

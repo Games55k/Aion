@@ -185,6 +185,7 @@ type selectProps struct {
 	Options     []selectOption
 	Placeholder string
 	Size        uiSize
+	Disabled    bool
 }
 
 func uiSelect(c *ui.Context, selected *string, p selectProps) ui.Element {
@@ -195,7 +196,11 @@ func uiSelect(c *ui.Context, selected *string, p selectProps) ui.Element {
 	}
 	sel := ui.SelectBase(c, selected)
 	tr := sel.Trigger.MinHeight(minHeight).Padding(padY, padX).Gap(8).Radius(radius).FontSize(fontSize).
-		AlignItems(ui.Center).TextColor(tk.Text).Cursor(ui.CursorPointer).Unselectable().Transition(fieldTransition)
+		AlignItems(ui.Center).TextColor(tk.Text).Unselectable().Transition(fieldTransition)
+	if p.Disabled {
+		tr.Disabled(true)
+	}
+	tr.Cursor(interactiveCursor(tr.IsDisabled()))
 	styleField(tr, tk, inputOutlined, false, sel.Open())
 
 	var current *selectOption
@@ -254,8 +259,8 @@ func renderSelectOption(c *ui.Context, tk *uiTokens, sel ui.SelectParts[string],
 	item := sel.Item(o.Value).Disabled(o.Disabled).Padding(6, 12).MinHeight(32).Gap(8).AlignItems(ui.Center).
 		Radius(tk.BorderRadiusSM).AlignSelf(ui.Stretch).FontSize(14).TextColor(tk.Text).Transition(staggeredPopupItemTransition(idx))
 	switch {
-	case o.Disabled:
-		item.TextColor(tk.TextDisabled).Cursor(ui.CursorNotAllowed)
+	case item.IsDisabled():
+		item.TextColor(tk.TextDisabled).Cursor(ui.CursorDefault)
 	case useStaticHighlight && item.Highlighted():
 		item.Background(tk.FillTertiary).Cursor(ui.CursorPointer)
 	default:
@@ -296,7 +301,8 @@ func uiDatePicker(c *ui.Context, value *time.Time, p datePickerProps) ui.Element
 	open := ui.Local(box, "open", func() bool { return false })
 	var trigger ui.Element
 	box.Children(func() {
-		trigger = styleFieldRow(ui.ButtonBase(c), tk, p.Size).Grow(1).Gap(8).Cursor(ui.CursorPointer).FocusRing(false)
+		trigger = styleFieldRow(ui.ButtonBase(c), tk, p.Size).Grow(1).Gap(8).FocusRing(false)
+		trigger.Cursor(interactiveCursor(trigger.IsDisabled()))
 		clearable := p.AllowClear && !value.IsZero()
 		trigger.Children(func() {
 			if value.IsZero() {
@@ -438,11 +444,14 @@ func uiCalendar(c *ui.Context, value *time.Time, p calendarProps) ui.Element {
 		if !p.NoToday && st.mode == modeDate {
 			ui.Row(c).Justify(ui.Center).Padding(8, 12).FillWidth().Children(func() {
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(1).Background(tk.FillSecondary)
-				b := ui.ButtonBase(c).Padding(2, 8).Radius(6).FontSize(13).Cursor(ui.CursorPointer).Transition(optionTransition)
+				b := ui.ButtonBase(c).Padding(2, 8).Radius(6).FontSize(13).Transition(optionTransition)
 				if disabled(today) {
-					b.Disabled(true).Opacity(0.3).Cursor(ui.CursorNotAllowed)
-				} else if b.Hovered() {
-					b.Background(tk.FillTertiary)
+					b.Disabled(true).Opacity(0.3).Cursor(ui.CursorDefault)
+				} else {
+					b.Cursor(interactiveCursor(b.IsDisabled()))
+					if b.Hovered() {
+						b.Background(tk.FillTertiary)
+					}
 				}
 				if b.Clicked() {
 					choose(today)
@@ -573,12 +582,13 @@ func dayGrid(c *ui.Context, tk *uiTokens, value *time.Time, st *calendarState, p
 }
 
 func dayCell(c *ui.Context, tk *uiTokens, d time.Time, width float32, st *calendarState, value *time.Time, today time.Time, off bool, choose func(time.Time)) {
-	b := ui.ButtonBase(c).Label(d.Format("2006-01-02")).Size(width, 36).Center().FocusRing(false).Cursor(ui.CursorPointer)
+	b := ui.ButtonBase(c).Label(d.Format("2006-01-02")).Size(width, 36).Center().FocusRing(false)
 	inView := d.Month() == st.view.Month()
 	chosen := !value.IsZero() && sameDay(d, *value)
 	if off {
-		b.Disabled(true).Cursor(ui.CursorNotAllowed)
+		b.Disabled(true)
 	}
+	b.Cursor(interactiveCursor(b.IsDisabled()))
 	if st.moved && sameDay(d, st.cursor) {
 		b.Focus()
 	}

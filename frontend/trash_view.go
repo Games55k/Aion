@@ -66,9 +66,10 @@ func (w *Workbench) renderTrashView(c *ui.Context, tk *uiTokens) {
 
 				if len(w.trashItems) > 0 {
 					if uiButton(c, "清空回收站", buttonProps{
-						Variant: buttonDefault,
-						Danger:  true,
-					}).Disabled(w.IsBusy()).Clicked() {
+						Variant:  buttonDefault,
+						Danger:   true,
+						Disabled: w.IsBusy(),
+					}).Clicked() {
 						w.confirmClearTrashOpen = true
 					}
 				}
@@ -190,17 +191,19 @@ func (w *Workbench) renderTrashRow(c *ui.Context, tk *uiTokens, item model.Trash
 		// Action Buttons
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if uiButton(c.Key("restore-"+item.ID), "恢复", buttonProps{
-				Variant: buttonDefault,
-				Size:    sizeSmall,
-			}).Disabled(w.IsBusy() || w.recordWritePending).Label("恢复 " + item.Name).Clicked() {
+				Variant:  buttonDefault,
+				Size:     sizeSmall,
+				Disabled: w.IsBusy() || w.recordWritePending,
+			}).Label("恢复 " + item.Name).Clicked() {
 				w.RestoreTrashItem(item)
 			}
 
 			if uiButton(c.Key("perm-del-"+item.ID), "彻底删除", buttonProps{
-				Variant: buttonDefault,
-				Size:    sizeSmall,
-				Danger:  true,
-			}).Disabled(w.IsBusy()).Label("彻底删除 " + item.Name).Clicked() {
+				Variant:  buttonDefault,
+				Size:     sizeSmall,
+				Danger:   true,
+				Disabled: w.IsBusy(),
+			}).Label("彻底删除 " + item.Name).Clicked() {
 				itemCopy := item
 				w.confirmPermDeleteItem = &itemCopy
 				w.confirmPermDeleteOpen = true

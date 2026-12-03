@@ -470,8 +470,9 @@ func (w *Workbench) renderFocusTaskRow(c *ui.Context, tk *uiTokens, task model.T
 	wrap.Children(func() {
 		// Circular Check Button
 		chk := ui.ButtonBase(c.Key("focus-done-"+task.ID)).Size(24, 24).Radius(40).
-			Center().Shrink(0).Cursor(ui.CursorPointer).Disabled(w.recordWritePending).
+			Center().Shrink(0).Disabled(w.recordWritePending).
 			Label("完成任务 " + task.Title)
+		chk.Cursor(interactiveCursor(chk.IsDisabled()))
 		if isDone {
 			chk.Background(tk.Primary).Border(1.5, tk.Primary)
 		} else if chk.Hovered() {
@@ -532,8 +533,9 @@ func (w *Workbench) renderFocusTaskRow(c *ui.Context, tk *uiTokens, task model.T
 			}
 			if task.Status == model.Planned {
 				startBtn := uiActionIcon(c.Key("focus-start-"+task.ID), iconArrowRight(), actionIconProps{
-					Title: "开始任务 " + task.Title,
-				}).Disabled(w.recordWritePending)
+					Title:    "开始任务 " + task.Title,
+					Disabled: w.recordWritePending,
+				})
 				if !wrap.Hovered() {
 					startBtn.Opacity(0)
 				}

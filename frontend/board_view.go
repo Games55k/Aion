@@ -386,9 +386,10 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 			}
 			if strings.TrimSpace(quickVal) != "" {
 				if uiButton(c.Key("quick-btn-"+string(col.Status)), "添加", buttonProps{
-					Variant: buttonPrimary,
-					Size:    sizeSmall,
-				}).Disabled(w.recordWritePending).Label("确认添加" + col.Title + "任务").Clicked() {
+					Variant:  buttonPrimary,
+					Size:     sizeSmall,
+					Disabled: w.recordWritePending,
+				}).Label("确认添加" + col.Title + "任务").Clicked() {
 					_, _ = w.QuickCreateTask(col.Status, quickVal)
 				}
 			}

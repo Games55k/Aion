@@ -797,16 +797,13 @@ func (w *Workbench) renderJobMetadataSection(c *ui.Context, tk *uiTokens) {
 						w.TouchJobDetailField()
 					}
 				})
-				copyBtn := uiButton(c, "复制链接", buttonProps{Variant: buttonDefault, Size: sizeSmall})
-				if strings.TrimSpace(w.editJobURL) == "" {
-					copyBtn.Disabled(true)
-				} else if copyBtn.Clicked() {
+				urlEmpty := strings.TrimSpace(w.editJobURL) == ""
+				copyBtn := uiButton(c, "复制链接", buttonProps{Variant: buttonDefault, Size: sizeSmall, Disabled: urlEmpty})
+				if !urlEmpty && copyBtn.Clicked() {
 					c.Services().WriteClipboard(strings.TrimSpace(w.editJobURL))
 				}
-				openBtn := uiButton(c, "打开链接", buttonProps{Variant: buttonDefault, Size: sizeSmall})
-				if strings.TrimSpace(w.editJobURL) == "" {
-					openBtn.Disabled(true)
-				} else if openBtn.Clicked() {
+				openBtn := uiButton(c, "打开链接", buttonProps{Variant: buttonDefault, Size: sizeSmall, Disabled: urlEmpty})
+				if !urlEmpty && openBtn.Clicked() {
 					w.OpenJobURL(w.editJobURL)
 				}
 			})
@@ -1169,7 +1166,7 @@ func (w *Workbench) renderJobCloseModal(c *ui.Context, tk *uiTokens) {
 				if uiButton(c, "取消", buttonProps{Variant: buttonDefault}).Clicked() && !closing {
 					w.jobCloseOpen = false
 				}
-				confirmBtn := uiButton(c, "确认结束流程", buttonProps{Variant: buttonPrimary}).Disabled(closing)
+				confirmBtn := uiButton(c, "确认结束流程", buttonProps{Variant: buttonPrimary, Disabled: closing})
 				if confirmBtn.Clicked() && !closing {
 					w.SubmitJobCloseModal()
 				}
@@ -1214,7 +1211,7 @@ func (w *Workbench) renderJobReopenModal(c *ui.Context, tk *uiTokens) {
 				if uiButton(c, "取消", buttonProps{Variant: buttonDefault}).Clicked() && !closing {
 					w.jobReopenOpen = false
 				}
-				if uiButton(c, "确认重新开启", buttonProps{Variant: buttonPrimary}).Disabled(closing).Clicked() && !closing {
+				if uiButton(c, "确认重新开启", buttonProps{Variant: buttonPrimary, Disabled: closing}).Clicked() && !closing {
 					w.SubmitJobReopenModal()
 				}
 			})
