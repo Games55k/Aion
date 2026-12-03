@@ -133,3 +133,36 @@ func TestRequestLimitAndIncompleteResponse(t *testing.T) {
 		}
 	})
 }
+
+// Pre-encoding IPC responses must produce valid newline-delimited rpcResponse frames
+// matching offline json.Marshal output (including HTML characters) and error envelopes.
+func TestEncodeRPCResponseLineParityAndErrors(t *testing.T) {
+	sample := map[string]string{"html": "<b>a & b</b>"}
+	wantPayload, err := json.Marshal(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := encodeRPCResponseLine(sample, nil)
+	if !bytes.HasSuffix(line, []byte("\n")) {
+		t.Fatalf("expected newline terminator, got %q", line)
+	}
+	var got rpcResponse
+	if err := json.Unmarshal(line, &got); err != nil {
+		t.Fatalf("unmarshal encoded line: %v", err)
+	}
+	if got.Error != nil || !bytes.Equal(got.Result, wantPayload) {
+		t.Fatalf("got=%+v wantPayload=%s", got, wantPayload)
+	}
+
+	errLine := encodeRPCResponseLine(nil, &RPCError{Code: ErrCodeInvalid, Message: "bad input"})
+	if !bytes.HasSuffix(errLine, []byte("\n")) {
+		t.Fatalf("expected newline terminator on error line, got %q", errLine)
+	}
+	var gotErr rpcResponse
+	if err := json.Unmarshal(errLine, &gotErr); err != nil {
+		t.Fatalf("unmarshal error line: %v", err)
+	}
+	if gotErr.Error == nil || gotErr.Error.Code != ErrCodeInvalid || gotErr.Error.Message != "bad input" {
+		t.Fatalf("unexpected error envelope: %+v", gotErr)
+	}
+}

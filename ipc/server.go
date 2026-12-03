@@ -96,23 +96,54 @@ func (s *Server) acceptLoop() {
 	}
 }
 
+const (
+	serverReadTimeout       = 30 * time.Second
+	serverWriteTimeout      = 30 * time.Second
+	serverErrorWriteTimeout = 5 * time.Second
+)
+
+func encodeRPCResponseLine(res any, callErr error) []byte {
+	var rpcErr *RPCError
+	if callErr != nil {
+		rpcErr = encodeError(callErr)
+	} else {
+		payload, mErr := json.Marshal(res)
+		if mErr != nil {
+			rpcErr = &RPCError{Code: ErrCodeInternal, Message: mErr.Error()}
+		} else {
+			const (
+				prefix = `{"result":`
+				suffix = "}\n"
+			)
+			frame := make([]byte, 0, len(prefix)+len(payload)+len(suffix))
+			frame = append(frame, prefix...)
+			frame = append(frame, payload...)
+			frame = append(frame, suffix...)
+			return frame
+		}
+	}
+	frame, err := json.Marshal(rpcResponse{Error: rpcErr})
+	if err != nil {
+		return []byte(`{"error":{"code":"internal","message":"failed to encode error response"}}` + "\n")
+	}
+	return append(frame, '\n')
+}
+
 func (s *Server) serveConn(conn net.Conn) {
 	defer conn.Close()
 	stop := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
 	defer stop()
 	reader := bufio.NewReaderSize(conn, 64*1024)
-	encoder := json.NewEncoder(conn)
-	encoder.SetEscapeHTML(false)
 
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		_ = conn.SetReadDeadline(time.Now().Add(serverReadTimeout))
 		line, err := readLineLimited(reader, maxMessageBytes)
 		if err != nil {
 			if errors.Is(err, io.EOF) || s.ctx.Err() != nil {
 				return
 			}
-			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_ = encoder.Encode(rpcResponse{Error: &RPCError{Code: ErrCodeInvalid, Message: err.Error()}})
+			_ = conn.SetWriteDeadline(time.Now().Add(serverErrorWriteTimeout))
+			_, _ = conn.Write(encodeRPCResponseLine(nil, &RPCError{Code: ErrCodeInvalid, Message: err.Error()}))
 			return
 		}
 		if len(line) == 0 {
@@ -120,24 +151,14 @@ func (s *Server) serveConn(conn net.Conn) {
 		}
 		var req rpcRequest
 		if err := json.Unmarshal(line, &req); err != nil {
-			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			_ = encoder.Encode(rpcResponse{Error: &RPCError{Code: ErrCodeInvalid, Message: "invalid JSON request"}})
+			_ = conn.SetWriteDeadline(time.Now().Add(serverErrorWriteTimeout))
+			_, _ = conn.Write(encodeRPCResponseLine(nil, &RPCError{Code: ErrCodeInvalid, Message: "invalid JSON request"}))
 			return
 		}
 		res, callErr := s.handler.Call(s.ctx, req.Method, req.Params)
-		resp := rpcResponse{}
-		if callErr != nil {
-			resp.Error = encodeError(callErr)
-		} else {
-			payload, mErr := json.Marshal(res)
-			if mErr != nil {
-				resp.Error = &RPCError{Code: ErrCodeInternal, Message: mErr.Error()}
-			} else {
-				resp.Result = payload
-			}
-		}
-		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if err := encoder.Encode(resp); err != nil {
+		frame := encodeRPCResponseLine(res, callErr)
+		_ = conn.SetWriteDeadline(time.Now().Add(serverWriteTimeout))
+		if _, err := conn.Write(frame); err != nil {
 			return
 		}
 	}

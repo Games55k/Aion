@@ -1,10 +1,12 @@
 package ipc
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"time"
@@ -159,10 +161,15 @@ func callViaSocket(ctx context.Context, sockPath, method string, rawParams json.
 		return nil, false, err
 	}
 
-	// Response size follows the query result, not the request limit. Decode one
-	// complete JSON value under the connection deadline, including truncated-JSON errors.
+	// Response size follows the query result, not the request limit. Drain the
+	// newline-delimited frame before unmarshaling so slow JSON decoding never
+	// stalls the server socket write, while still rejecting truncated JSON.
+	line, err := bufio.NewReaderSize(conn, 64*1024).ReadBytes('\n')
+	if err != nil && (!errors.Is(err, io.EOF) || len(line) == 0) {
+		return nil, false, fmt.Errorf("decode ipc response: %w", err)
+	}
 	var resp rpcResponse
-	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+	if err := json.Unmarshal(line, &resp); err != nil {
 		return nil, false, fmt.Errorf("decode ipc response: %w", err)
 	}
 	if resp.Error != nil {
