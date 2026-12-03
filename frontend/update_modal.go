@@ -274,7 +274,10 @@ func (w *Workbench) renderUpdateModal(c *ui.Context, tk *uiTokens) {
 			}
 		}
 		panelWidth := float32(460)
-		if showReleaseNotes {
+		switch {
+		case info.Status == UpdateError && availVer != "":
+			panelWidth = 560
+		case showReleaseNotes:
 			panelWidth = 520
 		}
 		panel.Width(panelWidth).MaxWidthPercent(100).MaxHeightPercent(100).Radius(tk.BorderRadiusLG).Clip().
