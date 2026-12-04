@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"aion/backend/jobapplications"
 	"aion/backend/model"
@@ -29,6 +31,7 @@ func (w *Workbench) reloadFocusTasks(async bool) {
 				return
 			}
 			w.focusTasks = tasks
+			w.focusTasksVer++
 		}
 	})
 }
@@ -40,15 +43,51 @@ type focusTaskSummary struct {
 	InProgressCnt int
 }
 
-func (w *Workbench) computeFocusTasks() focusTaskSummary {
-	today := w.now().Local().Format("2006-01-02")
-	soonCutoff := w.now().Local().AddDate(0, 0, 7).Format("2006-01-02")
+type focusDerivedCache struct {
+	valid           bool
+	focusTasksVer   uint64
+	focusTasksLen   int
+	jobAppsVer      uint64
+	jobAppsLen      int
+	todayYear       int
+	todayMonth      time.Month
+	todayDay        int
+	todayStr        string
+	soonCutoff      string
+	summary         focusTaskSummary
+	unfinishedTasks []model.Task
+	doneList        []model.Task
+	inProgressTasks []model.Task
+	activeJobs      []model.JobApplication
+	projectBadge    int
+}
+
+func (w *Workbench) ensureFocusDerived() *focusDerivedCache {
+	nowLocal := w.now().Local()
+	y, m, d := nowLocal.Date()
+	c := &w.focusCache
+	if c.valid &&
+		c.focusTasksVer == w.focusTasksVer &&
+		c.focusTasksLen == len(w.focusTasks) &&
+		c.jobAppsVer == w.jobAppsVer &&
+		c.jobAppsLen == len(w.jobApps) &&
+		c.todayYear == y && c.todayMonth == m && c.todayDay == d {
+		return c
+	}
+
+	today := nowLocal.Format("2006-01-02")
+	soonCutoff := nowLocal.AddDate(0, 0, 7).Format("2006-01-02")
 
 	var out focusTaskSummary
+	var unfinishedTasks, doneList []model.Task
+	projectBadge := 0
+
 	for _, t := range w.focusTasks {
 		if t.Status == model.Done {
+			doneList = append(doneList, t)
 			continue
 		}
+		unfinishedTasks = append(unfinishedTasks, t)
 		isOverdue := t.DueDate != "" && t.DueDate < today
 		isDueSoon := t.DueDate != "" && t.DueDate >= today && t.DueDate <= soonCutoff
 		isInProgress := t.Status == model.InProgress
@@ -56,11 +95,13 @@ func (w *Workbench) computeFocusTasks() focusTaskSummary {
 
 		if isOverdue {
 			out.OverdueCount++
+			projectBadge++
 		} else if isDueSoon {
 			out.DueSoonCount++
 		}
 		if isInProgress {
 			out.InProgressCnt++
+			projectBadge++
 		}
 		if isOverdue || isDueSoon || isInProgress || isHighPriority {
 			out.Items = append(out.Items, t)
@@ -97,54 +138,74 @@ func (w *Workbench) computeFocusTasks() focusTaskSummary {
 		}
 	}
 	slices.SortFunc(out.Items, func(a, b model.Task) int {
-		if c := cmp.Compare(taskRank(a), taskRank(b)); c != 0 {
-			return c
+		if cmpVal := cmp.Compare(taskRank(a), taskRank(b)); cmpVal != 0 {
+			return cmpVal
 		}
 		if a.DueDate != "" && b.DueDate != "" {
-			if c := cmp.Compare(a.DueDate, b.DueDate); c != 0 {
-				return c
+			if cmpVal := cmp.Compare(a.DueDate, b.DueDate); cmpVal != 0 {
+				return cmpVal
 			}
 		} else if a.DueDate != "" {
 			return -1
 		} else if b.DueDate != "" {
 			return 1
 		}
-		if c := cmp.Compare(priorityRank(a.Priority), priorityRank(b.Priority)); c != 0 {
-			return c
+		if cmpVal := cmp.Compare(priorityRank(a.Priority), priorityRank(b.Priority)); cmpVal != 0 {
+			return cmpVal
 		}
-		if c := b.UpdatedAt.Compare(a.UpdatedAt); c != 0 {
-			return c
+		if cmpVal := b.UpdatedAt.Compare(a.UpdatedAt); cmpVal != 0 {
+			return cmpVal
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
-	return out
+
+	inProgressTasks := make([]model.Task, 0, out.InProgressCnt)
+	for _, t := range out.Items {
+		if t.Status == model.InProgress {
+			inProgressTasks = append(inProgressTasks, t)
+		}
+	}
+
+	activeJobs := jobapplications.FilterApplications(w.jobApps, jobapplications.Filter{
+		View: jobapplications.ViewActive,
+	}, jobapplications.SortUpdatedDesc)
+	if len(activeJobs) > 10 {
+		activeJobs = activeJobs[:10]
+	}
+
+	*c = focusDerivedCache{
+		valid:           true,
+		focusTasksVer:   w.focusTasksVer,
+		focusTasksLen:   len(w.focusTasks),
+		jobAppsVer:      w.jobAppsVer,
+		jobAppsLen:      len(w.jobApps),
+		todayYear:       y,
+		todayMonth:      m,
+		todayDay:        d,
+		todayStr:        today,
+		soonCutoff:      soonCutoff,
+		summary:         out,
+		unfinishedTasks: unfinishedTasks,
+		doneList:        doneList,
+		inProgressTasks: inProgressTasks,
+		activeJobs:      activeJobs,
+		projectBadge:    projectBadge,
+	}
+	return c
+}
+
+func (w *Workbench) computeFocusTasks() focusTaskSummary {
+	return w.ensureFocusDerived().summary
 }
 
 func (w *Workbench) focusActiveJobs() []model.JobApplication {
-	active := jobapplications.FilterApplications(w.jobApps, jobapplications.Filter{
-		View: jobapplications.ViewActive,
-	}, jobapplications.SortUpdatedDesc)
-	if len(active) > 10 {
-		return active[:10]
-	}
-	return active
+	return w.ensureFocusDerived().activeJobs
 }
 
 func (w *Workbench) focusBadgeCount() int {
 	total := 0
 	if w.IsModuleVisible("projects") {
-		today := w.now().Local().Format("2006-01-02")
-		for _, task := range w.focusTasks {
-			if task.Status == model.Done {
-				continue
-			}
-			if task.DueDate != "" && task.DueDate < today {
-				total++
-			}
-			if task.Status == model.InProgress {
-				total++
-			}
-		}
+		total += w.ensureFocusDerived().projectBadge
 	}
 	if w.IsModuleVisible("job_applications") {
 		total += w.jobStats.Active
@@ -239,44 +300,30 @@ func nextJobStage(cur model.JobStage) (model.JobStage, bool) {
 func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 	showProjects := w.IsModuleVisible("projects")
 	showJobs := w.IsModuleVisible("job_applications")
-	today := w.now().Local()
-	todayStr := today.Format("2006-01-02")
-	soonCutoff := today.AddDate(0, 0, 7).Format("2006-01-02")
+	fc := w.ensureFocusDerived()
+	todayStr := fc.todayStr
+	soonCutoff := fc.soonCutoff
 
-	focusTasks := w.computeFocusTasks()
-	activeJobs := w.focusActiveJobs()
+	focusTasks := fc.summary
+	activeJobs := fc.activeJobs
 
-	// Compute completion metrics across active projects
 	totalTasks := len(w.focusTasks)
-	doneTasks := 0
-	var unfinishedTasks []model.Task
-	var doneList []model.Task
-	for _, t := range w.focusTasks {
-		if t.Status == model.Done {
-			doneTasks++
-			doneList = append(doneList, t)
-		} else {
-			unfinishedTasks = append(unfinishedTasks, t)
-		}
-	}
+	doneTasks := len(fc.doneList)
+	unfinishedTasks := fc.unfinishedTasks
 	pct := 0
 	if totalTasks > 0 {
 		pct = doneTasks * 100 / totalTasks
 	}
 
-	// Build filtered task list
+	// Build filtered task list from cached slices
 	var displayTasks []model.Task
 	switch w.focusFilter {
 	case "in_progress":
-		for _, t := range focusTasks.Items {
-			if t.Status == model.InProgress {
-				displayTasks = append(displayTasks, t)
-			}
-		}
+		displayTasks = fc.inProgressTasks
 	case "all":
 		displayTasks = unfinishedTasks
 	case "done":
-		displayTasks = doneList
+		displayTasks = fc.doneList
 	default:
 		displayTasks = focusTasks.Items
 	}
@@ -348,7 +395,7 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 										renderStaticFallbackPill(c, filterPillSpec)
 									}
 									ui.Text(c, f.label).FontSize(14).SingleLine()
-									ui.Text(c, fmt.Sprint(f.count)).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
+									ui.Text(c, strconv.Itoa(f.count)).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
 								})
 								if active {
 									activeFilterKey = f.label

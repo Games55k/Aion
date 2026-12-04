@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"strings"
-	"time"
 
 	"aion/backend/model"
 )
@@ -13,12 +12,7 @@ import (
 // SQLite integrity_check verifies physical pages and SQL constraints. Check the
 // structured strings consumed by Go readers as well, before installing the DB.
 func validateValues(ctx context.Context, db *sql.DB) error {
-	tsQuery := `SELECT created_at,updated_at,deleted_at,NULL FROM projects
-		UNION ALL SELECT created_at,updated_at,deleted_at,completed_at FROM tasks
-		UNION ALL SELECT created_at,NULL,NULL,NULL FROM attachments
-		UNION ALL SELECT created_at,updated_at,deleted_at,closed_at FROM job_applications
-		UNION ALL SELECT created_at,occurred_at,NULL,NULL FROM job_application_events`
-	if err := validateTimestampColumns(ctx, db, tsQuery); err != nil {
+	if err := validateProjectAndAttachmentTimestamps(ctx, db); err != nil {
 		return err
 	}
 	if err := validateTaskRows(ctx, db); err != nil {
@@ -30,74 +24,119 @@ func validateValues(ctx context.Context, db *sql.DB) error {
 	return validateJobApplicationEventRows(ctx, db)
 }
 
-func validateTimestampColumns(ctx context.Context, db *sql.DB, query string) error {
+func validateRequiredTS(raw string) error {
+	if _, err := model.ParseTimestamp(raw); err != nil {
+		return invalid("invalid timestamp")
+	}
+	return nil
+}
+
+func validateOptionalTS(raw sql.NullString) error {
+	if !raw.Valid {
+		return nil
+	}
+	return validateRequiredTS(raw.String)
+}
+
+func validateProjectAndAttachmentTimestamps(ctx context.Context, db *sql.DB) error {
+	const query = `SELECT created_at,updated_at,deleted_at FROM projects
+		UNION ALL SELECT created_at,NULL,NULL FROM attachments`
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var required string
-		var opt1, opt2, opt3 sql.NullString
-		if err = rows.Scan(&required, &opt1, &opt2, &opt3); err != nil {
+		var created string
+		var opt1, opt2 sql.NullString
+		if err = rows.Scan(&created, &opt1, &opt2); err != nil {
 			return err
 		}
-		for _, value := range []sql.NullString{{String: required, Valid: true}, opt1, opt2, opt3} {
-			if !value.Valid {
-				continue
-			}
-			if _, err = time.Parse(time.RFC3339Nano, value.String); err != nil {
-				return invalid("invalid timestamp")
-			}
+		if err = validateRequiredTS(created); err != nil {
+			return err
+		}
+		if err = validateOptionalTS(opt1); err != nil {
+			return err
+		}
+		if err = validateOptionalTS(opt2); err != nil {
+			return err
 		}
 	}
 	return rows.Err()
 }
 
 func validateTaskRows(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, "SELECT tags,subtasks,due_date FROM tasks")
+	rows, err := db.QueryContext(ctx, "SELECT created_at,updated_at,deleted_at,completed_at,tags,subtasks,due_date FROM tasks")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
+	var tagValues []string
 	for rows.Next() {
-		var tags, subtasks, due string
-		if err = rows.Scan(&tags, &subtasks, &due); err != nil {
+		var created, updated, tags, subtasks, due string
+		var deleted, completed sql.NullString
+		if err = rows.Scan(&created, &updated, &deleted, &completed, &tags, &subtasks, &due); err != nil {
 			return err
 		}
-		var tagValues []string
-		var subValues []model.Subtask
-		if len(tags) == 0 || tags[0] != '[' || json.Unmarshal([]byte(tags), &tagValues) != nil {
-			return invalid("invalid tags JSON")
+		if err = validateRequiredTS(created); err != nil {
+			return err
 		}
-		if len(subtasks) == 0 || subtasks[0] != '[' || decodeJSON([]byte(subtasks), &subValues) != nil {
-			return invalid("invalid subtasks JSON")
+		if err = validateRequiredTS(updated); err != nil {
+			return err
 		}
-		if due != "" {
-			if _, err = model.ParseCalendarDate(due); err != nil {
-				return invalid("invalid due date")
+		if err = validateOptionalTS(deleted); err != nil {
+			return err
+		}
+		if err = validateOptionalTS(completed); err != nil {
+			return err
+		}
+		if tags != "[]" {
+			tagValues = tagValues[:0]
+			if len(tags) == 0 || tags[0] != '[' || json.Unmarshal([]byte(tags), &tagValues) != nil {
+				return invalid("invalid tags JSON")
 			}
+		}
+		if subtasks != "[]" {
+			var subValues []model.Subtask
+			if len(subtasks) == 0 || subtasks[0] != '[' || decodeJSON([]byte(subtasks), &subValues) != nil {
+				return invalid("invalid subtasks JSON")
+			}
+		}
+		if due != "" && !model.ValidCalendarDate(strings.TrimSpace(due)) {
+			return invalid("invalid due date")
 		}
 	}
 	return rows.Err()
 }
 
 func validateJobApplicationRows(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `SELECT company_name,position_name,applied_date,stage,lifecycle,outcome,closure_reason,closed_at,application_url FROM job_applications`)
+	rows, err := db.QueryContext(ctx, `SELECT created_at,updated_at,deleted_at,closed_at,company_name,position_name,applied_date,stage,lifecycle,outcome,closure_reason,application_url FROM job_applications`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var company, position, appliedDate, stageRaw, lifecycleRaw, outcomeRaw, reason, appURL string
-		var closedAt sql.NullString
-		if err = rows.Scan(&company, &position, &appliedDate, &stageRaw, &lifecycleRaw, &outcomeRaw, &reason, &closedAt, &appURL); err != nil {
+		var created, updated, company, position, appliedDate, stageRaw, lifecycleRaw, outcomeRaw, reason, appURL string
+		var deleted, closedAt sql.NullString
+		if err = rows.Scan(&created, &updated, &deleted, &closedAt, &company, &position, &appliedDate, &stageRaw, &lifecycleRaw, &outcomeRaw, &reason, &appURL); err != nil {
+			return err
+		}
+		if err = validateRequiredTS(created); err != nil {
+			return err
+		}
+		if err = validateRequiredTS(updated); err != nil {
+			return err
+		}
+		if err = validateOptionalTS(deleted); err != nil {
+			return err
+		}
+		if err = validateOptionalTS(closedAt); err != nil {
 			return err
 		}
 		if strings.TrimSpace(company) == "" || strings.TrimSpace(position) == "" {
 			return invalid("blank job application company or position")
 		}
-		if _, err = model.ParseCalendarDate(appliedDate); err != nil {
+		if !model.ValidCalendarDate(strings.TrimSpace(appliedDate)) {
 			return invalid("invalid applied date")
 		}
 		if appURL != "" {
@@ -128,14 +167,20 @@ func validateJobApplicationRows(ctx context.Context, db *sql.DB) error {
 }
 
 func validateJobApplicationEventRows(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `SELECT event_type,from_stage,to_stage,outcome FROM job_application_events`)
+	rows, err := db.QueryContext(ctx, `SELECT created_at,occurred_at,event_type,from_stage,to_stage,outcome FROM job_application_events`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var typeRaw, fromRaw, toRaw, outcomeRaw string
-		if err = rows.Scan(&typeRaw, &fromRaw, &toRaw, &outcomeRaw); err != nil {
+		var created, occurred, typeRaw, fromRaw, toRaw, outcomeRaw string
+		if err = rows.Scan(&created, &occurred, &typeRaw, &fromRaw, &toRaw, &outcomeRaw); err != nil {
+			return err
+		}
+		if err = validateRequiredTS(created); err != nil {
+			return err
+		}
+		if err = validateRequiredTS(occurred); err != nil {
 			return err
 		}
 		if !model.JobEventType(typeRaw).Valid() {

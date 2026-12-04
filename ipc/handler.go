@@ -172,6 +172,9 @@ func (h *Handler) Call(ctx context.Context, method string, rawParams json.RawMes
 		if len(tasks) > limit {
 			tasks = tasks[:limit]
 		}
+		if len(tasks) == 0 {
+			return []TaskSearchItem{}, nil
+		}
 		allProjects, err := h.app.Projects.ListProjects(ctx, projects.ProjectFilter{})
 		if err != nil {
 			return nil, err
@@ -510,11 +513,7 @@ func (h *Handler) Call(ctx context.Context, method string, rawParams json.RawMes
 }
 
 func (h *Handler) workspaceSummary(ctx context.Context) (WorkspaceSummary, error) {
-	allProjects, err := h.app.Projects.ListProjects(ctx, projects.ProjectFilter{})
-	if err != nil {
-		return WorkspaceSummary{}, err
-	}
-	counts, err := h.app.Projects.CountTasks(ctx)
+	allProjects, counts, err := h.app.Projects.ListProjectsWithCounts(ctx, projects.ProjectFilter{})
 	if err != nil {
 		return WorkspaceSummary{}, err
 	}
@@ -551,7 +550,7 @@ func (h *Handler) workspaceSummary(ctx context.Context) (WorkspaceSummary, error
 		activeJobs = []model.JobApplication{}
 	}
 
-	trashItems, err := h.app.ListTrash(ctx)
+	trashCount, err := h.app.CountTrash(ctx)
 	if err != nil {
 		return WorkspaceSummary{}, err
 	}
@@ -561,6 +560,6 @@ func (h *Handler) workspaceSummary(ctx context.Context) (WorkspaceSummary, error
 		ArchivedCount: archivedCount,
 		JobStats:      stats,
 		ActiveJobs:    activeJobs,
-		TrashCount:    len(trashItems),
+		TrashCount:    trashCount,
 	}, nil
 }

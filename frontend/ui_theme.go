@@ -704,13 +704,83 @@ func springAnim(zeta, threshold float64, settle time.Duration) ui.Animation {
 
 func unitSettle(zeta, threshold float64) float64 {
 	const step, horizon = 0.0005, 60.0
-	last := 0.0
-	for t := 0.0; t < horizon; t += step {
-		if math.Abs(stepResponse(zeta, t)-1) > threshold {
-			last = t
+	maxIdx := int(horizon/step) - 1
+	if threshold <= 0 || zeta <= 0 {
+		last := 0.0
+		for k := 0; k <= maxIdx; k++ {
+			t := float64(k) * step
+			if math.Abs(stepResponse(zeta, t)-1) > threshold {
+				last = t
+			}
+		}
+		return last
+	}
+	if zeta >= 1 {
+		if math.Abs(stepResponse(zeta, 0)-1) <= threshold {
+			return 0
+		}
+		// For zeta >= 1, |stepResponse(zeta, t)-1| = exp(-t)*(1+t) is strictly decreasing.
+		lo, hi := 0, maxIdx
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			if math.Abs(stepResponse(zeta, float64(mid)*step)-1) > threshold {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		return float64(lo) * step
+	}
+	// Extrema of |stepResponse(zeta, t)-1| occur at t_n = n*pi/wd with amplitude exp(-zeta*t_n).
+	// Between t_N and the following zero z_N, |stepResponse-1| decreases strictly monotonically,
+	// and never exceeds threshold again after z_N.
+	wd := math.Sqrt(1 - zeta*zeta)
+	if threshold >= 1 {
+		return 0
+	}
+	nf := math.Floor(-math.Log(threshold) * wd / (zeta * math.Pi))
+	if nf < 0 {
+		return 0
+	}
+	tN := nf * math.Pi / wd
+	if tN >= horizon {
+		// Still oscillating past horizon; scan backwards from the end of horizon.
+		for k := maxIdx; k >= 0; k-- {
+			t := float64(k) * step
+			if math.Abs(stepResponse(zeta, t)-1) > threshold {
+				return t
+			}
+		}
+		return 0
+	}
+	// Zero crossing after t_N: wd*t + atan2(wd, zeta) = (n+1)*pi.
+	zN := ((nf+1)*math.Pi - math.Atan2(wd, zeta)) / wd
+	lo := max(0, int(math.Floor(tN/step)))
+	hi := min(maxIdx, int(math.Ceil(zN/step)))
+	// Check whether any grid point in [lo, hi] exceeds threshold; if tN fell between
+	// grid points and the peak barely crossed threshold, check t_{N-1} fallback.
+	if math.Abs(stepResponse(zeta, float64(lo)*step)-1) <= threshold {
+		if lo+1 <= hi && math.Abs(stepResponse(zeta, float64(lo+1)*step)-1) > threshold {
+			lo++
+		} else {
+			for k := lo; k >= 0; k-- {
+				t := float64(k) * step
+				if math.Abs(stepResponse(zeta, t)-1) > threshold {
+					return t
+				}
+			}
+			return 0
 		}
 	}
-	return last
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if math.Abs(stepResponse(zeta, float64(mid)*step)-1) > threshold {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return float64(lo) * step
 }
 
 func stepResponse(zeta, t float64) float64 {

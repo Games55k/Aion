@@ -20,15 +20,15 @@ func (s *Service) CreateTask(ctx context.Context, projectID string, in TaskInput
 		if _, err := visibleProject(ctx, tx, projectID); err != nil {
 			return err
 		}
-		ids, err := columnIDs(ctx, tx, projectID, in.Status)
-		if err != nil {
+		var pos int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE project_id=? AND status=? AND deleted_at IS NULL`, projectID, in.Status).Scan(&pos); err != nil {
 			return err
 		}
 		now := s.nowUTC()
 		nowStr := now.Format(time.RFC3339Nano)
 		t = model.Task{ID: model.NewID(), ProjectID: projectID, Title: in.Title, Description: in.Description,
 			Status: in.Status, Priority: in.Priority, Tags: in.Tags, Subtasks: in.Subtasks, DueDate: in.DueDate,
-			Position: len(ids), CreatedAt: now, UpdatedAt: now}
+			Position: pos, CreatedAt: now, UpdatedAt: now}
 		if t.Status == model.Done {
 			t.CompletedAt = &now
 		}
@@ -100,11 +100,11 @@ func (s *Service) ListTasks(ctx context.Context, projectID string, filter TaskFi
 		}
 		defer rows.Close()
 		for rows.Next() {
-			t, err := scanTask(rows)
+			t, matched, err := scanTaskFiltered(rows, wantedTags, queryText)
 			if err != nil {
 				return err
 			}
-			if matchesTextAndTags(t, wantedTags, queryText) {
+			if matched {
 				result = append(result, t)
 			}
 		}
@@ -123,12 +123,12 @@ func (s *Service) SearchTasks(ctx context.Context, filter SearchTasksFilter) ([]
 		return nil, invalid("invalid filter status or priority")
 	}
 	if filter.DueBefore != "" {
-		if d, err := time.Parse("2006-01-02", filter.DueBefore); err != nil || d.Format("2006-01-02") != filter.DueBefore {
+		if !model.ValidCalendarDate(filter.DueBefore) {
 			return nil, invalid("due_before must be a real YYYY-MM-DD calendar date")
 		}
 	}
 	if filter.DueAfter != "" {
-		if d, err := time.Parse("2006-01-02", filter.DueAfter); err != nil || d.Format("2006-01-02") != filter.DueAfter {
+		if !model.ValidCalendarDate(filter.DueAfter) {
 			return nil, invalid("due_after must be a real YYYY-MM-DD calendar date")
 		}
 	}
@@ -192,11 +192,11 @@ func (s *Service) SearchTasks(ctx context.Context, filter SearchTasksFilter) ([]
 		}
 		defer rows.Close()
 		for rows.Next() {
-			t, err := scanTask(rows)
+			t, matched, err := scanTaskFiltered(rows, wantedTags, queryText)
 			if err != nil {
 				return err
 			}
-			if matchesTextAndTags(t, wantedTags, queryText) {
+			if matched {
 				result = append(result, t)
 			}
 		}
@@ -221,11 +221,11 @@ func matchesTextAndTags(t model.Task, wantedTags []string, queryText string) boo
 			return false
 		}
 	}
-	if queryText == "" || strings.Contains(strings.ToLower(t.Title), queryText) || strings.Contains(strings.ToLower(t.Description), queryText) {
+	if queryText == "" || model.ContainsFold(t.Title, queryText) || model.ContainsFold(t.Description, queryText) {
 		return true
 	}
 	for _, tag := range t.Tags {
-		if strings.Contains(strings.ToLower(tag), queryText) {
+		if model.ContainsFold(tag, queryText) {
 			return true
 		}
 	}
@@ -238,11 +238,33 @@ func (f TaskFilter) Matches(t model.Task) bool {
 	if (f.Status != "" && t.Status != f.Status) || (f.Priority != "" && t.Priority != f.Priority) {
 		return false
 	}
-	wanted := make([]string, 0, len(f.Tags))
-	for _, tag := range f.Tags {
-		wanted = append(wanted, strings.TrimSpace(tag))
+	for _, rawTag := range f.Tags {
+		wanted := strings.TrimSpace(rawTag)
+		found := false
+		for _, tag := range t.Tags {
+			if tag == wanted {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
 	}
-	return matchesTextAndTags(t, wanted, strings.ToLower(strings.TrimSpace(f.Query)))
+	queryText := strings.TrimSpace(f.Query)
+	if queryText == "" {
+		return true
+	}
+	lowerQuery := strings.ToLower(queryText)
+	if model.ContainsFold(t.Title, lowerQuery) || model.ContainsFold(t.Description, lowerQuery) {
+		return true
+	}
+	for _, tag := range t.Tags {
+		if model.ContainsFold(tag, lowerQuery) {
+			return true
+		}
+	}
+	return false
 }
 
 // CountTasks returns live task counts per visible project and status in one query.
@@ -346,6 +368,7 @@ func (s *Service) PatchTask(ctx context.Context, id string, patch TaskPatch) (mo
 			return err
 		}
 		if statusChanged {
+			mv.oldPos[id] = t.Position
 			return writeMovedColumns(ctx, tx, t.Status, mv, now)
 		}
 		return nil
@@ -370,27 +393,48 @@ func (s *Service) SetTaskPriority(ctx context.Context, id string, priority model
 	})
 }
 
-func columnIDs(ctx context.Context, tx *sql.Tx, projectID string, status model.Status) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM tasks WHERE project_id=? AND status=? AND deleted_at IS NULL ORDER BY position,created_at,id`, projectID, status)
+func columnIDsWithPos(ctx context.Context, tx *sql.Tx, projectID string, status model.Status) ([]string, map[string]int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id,position FROM tasks WHERE project_id=? AND status=? AND deleted_at IS NULL ORDER BY position,created_at,id`, projectID, status)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	ids := make([]string, 0)
+	posByID := make(map[string]int)
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
+		var pos int
+		if err := rows.Scan(&id, &pos); err != nil {
+			return nil, nil, err
 		}
 		ids = append(ids, id)
+		posByID[id] = pos
 	}
-	return ids, rows.Err()
+	return ids, posByID, rows.Err()
 }
 
-func writeColumn(ctx context.Context, tx *sql.Tx, ids []string, now time.Time) error {
+func writeColumn(ctx context.Context, tx *sql.Tx, ids []string, oldPos map[string]int, now time.Time) error {
 	nowStr := now.Format(time.RFC3339Nano)
+	var stmt *sql.Stmt
+	defer func() {
+		if stmt != nil {
+			_ = stmt.Close()
+		}
+	}()
 	for i, id := range ids {
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET position=?,updated_at=? WHERE id=? AND position<>?`, i, nowStr, id, i); err != nil {
+		if oldPos != nil {
+			if cur, ok := oldPos[id]; ok && cur == i {
+				continue
+			}
+		}
+		if stmt == nil {
+			var err error
+			stmt, err = tx.PrepareContext(ctx, `UPDATE tasks SET position=?,updated_at=? WHERE id=? AND position<>?`)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := stmt.ExecContext(ctx, i, nowStr, id, i); err != nil {
 			return err
 		}
 	}
@@ -418,21 +462,26 @@ type columnMove struct {
 	oldStatus model.Status
 	source    []string
 	dest      []string
+	oldPos    map[string]int
 }
 
 func prepareColumnMove(ctx context.Context, tx *sql.Tx, t model.Task, status model.Status, index int, appendEnd bool, now time.Time) (model.Task, columnMove, error) {
 	mv := columnMove{oldStatus: t.Status}
 	var err error
-	mv.source, err = columnIDs(ctx, tx, t.ProjectID, mv.oldStatus)
+	mv.source, mv.oldPos, err = columnIDsWithPos(ctx, tx, t.ProjectID, mv.oldStatus)
 	if err != nil {
 		return t, mv, err
 	}
 	mv.source = without(mv.source, t.ID)
 	mv.dest = mv.source
 	if mv.oldStatus != status {
-		mv.dest, err = columnIDs(ctx, tx, t.ProjectID, status)
+		var destPos map[string]int
+		mv.dest, destPos, err = columnIDsWithPos(ctx, tx, t.ProjectID, status)
 		if err != nil {
 			return t, mv, err
+		}
+		for id, pos := range destPos {
+			mv.oldPos[id] = pos
 		}
 	}
 	if appendEnd {
@@ -455,11 +504,11 @@ func prepareColumnMove(ctx context.Context, tx *sql.Tx, t model.Task, status mod
 
 func writeMovedColumns(ctx context.Context, tx *sql.Tx, status model.Status, mv columnMove, now time.Time) error {
 	if mv.oldStatus != status {
-		if err := writeColumn(ctx, tx, mv.source, now); err != nil {
+		if err := writeColumn(ctx, tx, mv.source, mv.oldPos, now); err != nil {
 			return err
 		}
 	}
-	return writeColumn(ctx, tx, mv.dest, now)
+	return writeColumn(ctx, tx, mv.dest, mv.oldPos, now)
 }
 
 // MoveTask inserts at a zero-based index in the destination column AFTER
@@ -487,6 +536,7 @@ func (s *Service) MoveTask(ctx context.Context, id string, status model.Status, 
 			t.Status, t.Position, optionalTime(t.CompletedAt), now.Format(time.RFC3339Nano), t.ID); err != nil {
 			return err
 		}
+		mv.oldPos[t.ID] = t.Position
 		return writeMovedColumns(ctx, tx, t.Status, mv, now)
 	})
 	if err != nil {
@@ -514,7 +564,7 @@ func (s *Service) ReorderTasks(ctx context.Context, projectID string, status mod
 		if _, err := visibleProject(ctx, tx, projectID); err != nil {
 			return err
 		}
-		column, err := columnIDs(ctx, tx, projectID, status)
+		column, oldPos, err := columnIDsWithPos(ctx, tx, projectID, status)
 		if err != nil {
 			return err
 		}
@@ -530,7 +580,7 @@ func (s *Service) ReorderTasks(ctx context.Context, projectID string, status mod
 		for i, slot := range slots {
 			column[slot] = ids[i]
 		}
-		return writeColumn(ctx, tx, column, s.nowUTC())
+		return writeColumn(ctx, tx, column, oldPos, s.nowUTC())
 	})
 }
 
@@ -553,11 +603,11 @@ func (s *Service) DeleteTask(ctx context.Context, id string) error {
 		if _, err = tx.ExecContext(ctx, `UPDATE tasks SET deleted_at=?,updated_at=? WHERE id=?`, nowStr, nowStr, id); err != nil {
 			return err
 		}
-		ids, err := columnIDs(ctx, tx, t.ProjectID, t.Status)
+		ids, oldPos, err := columnIDsWithPos(ctx, tx, t.ProjectID, t.Status)
 		if err != nil {
 			return err
 		}
-		return writeColumn(ctx, tx, ids, now)
+		return writeColumn(ctx, tx, ids, oldPos, now)
 	})
 }
 
@@ -572,7 +622,7 @@ func (s *Service) restoreTask(ctx context.Context, tx *sql.Tx, id string) error 
 	if t.DeletedAt == nil {
 		return model.ErrConflict
 	}
-	ids, err := columnIDs(ctx, tx, t.ProjectID, t.Status)
+	ids, oldPos, err := columnIDsWithPos(ctx, tx, t.ProjectID, t.Status)
 	if err != nil {
 		return err
 	}
@@ -581,7 +631,8 @@ func (s *Service) restoreTask(ctx context.Context, tx *sql.Tx, id string) error 
 	if _, err = tx.ExecContext(ctx, `UPDATE tasks SET deleted_at=NULL,updated_at=? WHERE id=?`, now.Format(time.RFC3339Nano), id); err != nil {
 		return err
 	}
-	return writeColumn(ctx, tx, insertAt(ids, index, id), now)
+	oldPos[id] = t.Position
+	return writeColumn(ctx, tx, insertAt(ids, index, id), oldPos, now)
 }
 
 func (s *Service) RestoreTask(ctx context.Context, id string) error {

@@ -1,7 +1,7 @@
 package frontend
 
 import (
-	"fmt"
+	"strconv"
 
 	"aion/backend/model"
 
@@ -74,7 +74,7 @@ func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 			trashBtn.Children(func() {
 				uiIconBox(c, iconTrash2(), ui.Color{})
 				if len(w.trashItems) > 0 {
-					ui.Text(c, fmt.Sprint(len(w.trashItems))).Font("monospace").FontSize(14).SingleLine()
+					ui.Text(c, strconv.Itoa(len(w.trashItems))).Font("monospace").FontSize(14).SingleLine()
 				}
 			})
 			uiTooltip(c, trashBtn, "回收站")
@@ -117,9 +117,8 @@ func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 				}
 			}
 
-			createItems := w.buildCreateMenuItems()
 			chosen := uiDropdownMenu(c.Key("topbar-create-menu"), &w.topMenuOpen, dropdownMenuProps{
-				Items: createItems,
+				ItemsFunc: w.buildCreateMenuItems,
 			}, func(t ui.Element) {
 				t.Height(32).Padding(0, 12, 0, 8).Gap(4).Radius(40).
 					AlignItems(ui.Center).Justify(ui.Center).Shrink(0).
@@ -154,7 +153,7 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 
 	focusCount := ""
 	if n := w.focusBadgeCount(); n > 0 {
-		focusCount = fmt.Sprint(n)
+		focusCount = strconv.Itoa(n)
 	}
 	tabs := []navTabSpec{
 		{
@@ -182,7 +181,7 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 	if w.IsModuleVisible("job_applications") {
 		jobCount := ""
 		if w.jobStats.Active > 0 {
-			jobCount = fmt.Sprint(w.jobStats.Active)
+			jobCount = strconv.Itoa(w.jobStats.Active)
 		}
 		tabs = append(tabs, navTabSpec{
 			Key:    "jobs",

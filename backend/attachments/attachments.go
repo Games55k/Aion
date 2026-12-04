@@ -435,7 +435,7 @@ func scanAttachment(row scanner) (model.Attachment, error) {
 	if err != nil {
 		return a, err
 	}
-	a.CreatedAt, err = time.Parse(time.RFC3339Nano, timestamp)
+	a.CreatedAt, err = model.ParseTimestamp(timestamp)
 	return a, err
 }
 

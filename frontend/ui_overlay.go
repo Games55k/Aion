@@ -87,7 +87,15 @@ type menuItem struct {
 }
 
 type dropdownMenuProps struct {
-	Items []menuItem
+	Items     []menuItem
+	ItemsFunc func() []menuItem
+}
+
+func (p dropdownMenuProps) resolveItems() []menuItem {
+	if p.ItemsFunc != nil {
+		return p.ItemsFunc()
+	}
+	return p.Items
 }
 
 var menuItemTransition = ui.ElementTransition{Duration: 150 * time.Millisecond, Ease: easeOut, Colors: true}
@@ -194,7 +202,7 @@ func uiDropdownMenu(c *ui.Context, open *bool, p dropdownMenuProps, trigger func
 		panel.Margin(6, 0, 0, 0).Padding(4).Radius(tk.BorderRadius).MinWidth(220).
 			Background(tk.BgElevated).Transition(popupTransition()).AttachedOrigin()
 		tk.Elevate(panel, boxShadowSecondary)
-		panel.Children(func() { menuRows(c, tk, panel, m, p.Items, &chosen) })
+		panel.Children(func() { menuRows(c, tk, panel, m, p.resolveItems(), &chosen) })
 	})
 	return chosen
 }
@@ -242,7 +250,7 @@ func uiContextMenu(c *ui.Context, target ui.Element, p dropdownMenuProps) string
 		panel.Padding(4).Radius(tk.BorderRadius).MinWidth(220).
 			Background(tk.BgElevated).Transition(popupTransition()).AttachedOrigin()
 		tk.Elevate(panel, boxShadowSecondary)
-		panel.Children(func() { menuRows(c, tk, panel, m, p.Items, &chosen) })
+		panel.Children(func() { menuRows(c, tk, panel, m, p.resolveItems(), &chosen) })
 	})
 	return chosen
 }

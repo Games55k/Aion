@@ -126,8 +126,12 @@ type searchBarProps struct {
 func uiSearchBar(c *ui.Context, query *string, p searchBarProps) ui.Element {
 	tk := tokensOf(c)
 	focusNow := false
+	var mods ui.Modifiers
+	var key ui.Key
+	hasHotkey := false
 	if p.ShortKey != "" {
-		if mods, key, ok := hotkeyBinding(p.ShortKey); ok && c.Shortcut(mods, key) {
+		mods, key, hasHotkey = hotkeyBinding(p.ShortKey)
+		if hasHotkey && c.Shortcut(mods, key) {
 			focusNow = true
 		}
 	}
@@ -145,10 +149,8 @@ func uiSearchBar(c *ui.Context, query *string, p searchBarProps) ui.Element {
 		if focusNow {
 			input.Focus()
 		}
-		if p.ShortKey != "" {
-			if mods, key, ok := hotkeyBinding(p.ShortKey); ok {
-				input.KeyShortcuts(mods, key)
-			}
+		if hasHotkey {
+			input.KeyShortcuts(mods, key)
 		}
 		switch {
 		case *query != "":
@@ -207,6 +209,7 @@ func uiSelect(c *ui.Context, selected *string, p selectProps) ui.Element {
 	for i := range p.Options {
 		if p.Options[i].Value == *selected {
 			current = &p.Options[i]
+			break
 		}
 	}
 	tr.Children(func() {

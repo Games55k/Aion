@@ -2,13 +2,96 @@ package frontend
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
 
 	"aion/backend/jobapplications"
 	"aion/backend/model"
 
 	"github.com/egoist/mygo/ui"
 )
+
+var (
+	jobStageFilterOptions    = buildJobStageFilterOptions()
+	jobOutcomeFilterOptions  = buildJobOutcomeFilterOptions()
+	jobCreateStageOptions    = buildJobCreateStageOptions()
+	jobRowStageOptionsActive = buildJobRowStageOptions(true)
+	jobRowStageOptionsClosed = buildJobRowStageOptions(false)
+
+	jobSortOptionsOnce = sync.OnceValue(func() []selectOption {
+		return []selectOption{
+			{Value: string(jobapplications.SortAppliedDesc), Label: "排序：投递日期 ↓", Icon: iconArrowDownWideNarrow()},
+			{Value: string(jobapplications.SortAppliedAsc), Label: "排序：投递日期 ↑", Icon: iconArrowUpNarrowWide()},
+			{Value: string(jobapplications.SortUpdatedDesc), Label: "排序：最近更新 ↓", Icon: iconArrowDownWideNarrow()},
+			{Value: string(jobapplications.SortUpdatedAsc), Label: "排序：最近更新 ↑", Icon: iconArrowUpNarrowWide()},
+		}
+	})
+	jobStatusMenuActiveOnce = sync.OnceValue(func() []menuItem {
+		return []menuItem{
+			{Key: "reject", Label: "标为未通过（当前阶段挂）", Icon: iconCircleX(), Danger: true},
+			{Key: "withdrawn", Label: "标为主动放弃", Icon: iconBan()},
+			{Divider: true},
+			{Key: "close_modal", Label: "结束流程（填写原因 / Offer 结果）…", Icon: iconFileText()},
+		}
+	})
+	jobStatusMenuClosedOnce = sync.OnceValue(func() []menuItem {
+		return []menuItem{
+			{Key: "reopen", Label: "重新开启流程", Icon: iconRotateCcw()},
+			{Key: "detail", Label: "查看 / 编辑结束原因…", Icon: iconFileText()},
+		}
+	})
+)
+
+func buildJobStageFilterOptions() []selectOption {
+	stages := model.AllJobStages()
+	opts := make([]selectOption, 0, len(stages)+1)
+	opts = append(opts, selectOption{Value: "", Label: "全部阶段"})
+	for _, st := range stages {
+		opts = append(opts, selectOption{Value: string(st), Label: st.Label()})
+	}
+	return opts
+}
+
+func buildJobOutcomeFilterOptions() []selectOption {
+	outcomes := model.AllJobOutcomes()
+	opts := make([]selectOption, 0, len(outcomes)+1)
+	opts = append(opts, selectOption{Value: "", Label: "全部结果"})
+	for _, out := range outcomes {
+		opts = append(opts, selectOption{Value: string(out), Label: out.Label()})
+	}
+	return opts
+}
+
+func buildJobCreateStageOptions() []selectOption {
+	stages := model.AllJobStages()
+	opts := make([]selectOption, 0, len(stages))
+	for _, st := range stages {
+		opts = append(opts, selectOption{Value: string(st), Label: st.Label()})
+	}
+	return opts
+}
+
+func buildJobRowStageOptions(active bool) []selectOption {
+	stages := model.AllJobStages()
+	opts := make([]selectOption, 0, len(stages)+3)
+	for _, st := range stages {
+		opts = append(opts, selectOption{Value: string(st), Label: st.Label()})
+	}
+	if active {
+		opts = append(opts,
+			selectOption{Value: "__divider__", Label: "── 快捷结束流程 ──", Disabled: true},
+			selectOption{Value: "__quick_reject__", Label: "标为未通过（当前阶段挂）"},
+			selectOption{Value: "__open_close_modal__", Label: "更多结束结果 / 原因…"},
+		)
+	} else {
+		opts = append(opts,
+			selectOption{Value: "__divider__", Label: "── 流程状态操作 ──", Disabled: true},
+			selectOption{Value: "__reopen__", Label: "重新开启流程"},
+		)
+	}
+	return opts
+}
 
 func jobOutcomeTagColor(outcome model.JobOutcome) tagColor {
 	switch outcome {
@@ -25,9 +108,15 @@ func jobOutcomeTagColor(outcome model.JobOutcome) tagColor {
 
 func briefSingleLineSummary(app model.JobApplication) string {
 	if app.ClosureReason != "" {
+		if strings.IndexByte(app.ClosureReason, '\n') < 0 {
+			return "原因：" + app.ClosureReason
+		}
 		return "原因：" + strings.ReplaceAll(app.ClosureReason, "\n", " ")
 	}
 	if app.Notes != "" {
+		if strings.IndexByte(app.Notes, '\n') < 0 {
+			return app.Notes
+		}
 		return strings.ReplaceAll(app.Notes, "\n", " ")
 	}
 	return ""
@@ -75,7 +164,7 @@ func (w *Workbench) renderJobApplicationsView(c *ui.Context, tk *uiTokens) {
 								renderStaticFallbackPill(c, tabPillSpec)
 							}
 							ui.Text(c, v.label).FontSize(14).SingleLine()
-							ui.Text(c, fmt.Sprint(v.count)).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
+							ui.Text(c, strconv.Itoa(v.count)).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
 						})
 						if active {
 							activeJobTabKey = string(v.page)
@@ -140,15 +229,10 @@ func (w *Workbench) renderJobFilterBar(c *ui.Context, tk *uiTokens) {
 		})
 
 		// Stage filter
-		stageOptions := make([]selectOption, 0, len(model.AllJobStages())+1)
-		stageOptions = append(stageOptions, selectOption{Value: "", Label: "全部阶段"})
-		for _, st := range model.AllJobStages() {
-			stageOptions = append(stageOptions, selectOption{Value: string(st), Label: st.Label()})
-		}
 		ui.Box(c).Width(140).Children(func() {
 			prev := w.jobStageFilter
 			sel := uiSelect(c.Key("job-filter-stage"), &w.jobStageFilter, selectProps{
-				Options:     stageOptions,
+				Options:     jobStageFilterOptions,
 				Placeholder: "全部阶段",
 				Size:        sizeSmall,
 			})
@@ -160,15 +244,10 @@ func (w *Workbench) renderJobFilterBar(c *ui.Context, tk *uiTokens) {
 		})
 
 		// Outcome filter
-		outcomeOptions := make([]selectOption, 0, len(model.AllJobOutcomes())+1)
-		outcomeOptions = append(outcomeOptions, selectOption{Value: "", Label: "全部结果"})
-		for _, out := range model.AllJobOutcomes() {
-			outcomeOptions = append(outcomeOptions, selectOption{Value: string(out), Label: out.Label()})
-		}
 		ui.Box(c).Width(140).Children(func() {
 			prev := w.jobOutcomeFilter
 			sel := uiSelect(c.Key("job-filter-outcome"), &w.jobOutcomeFilter, selectProps{
-				Options:     outcomeOptions,
+				Options:     jobOutcomeFilterOptions,
 				Placeholder: "全部结果",
 				Size:        sizeSmall,
 			})
@@ -203,13 +282,8 @@ func (w *Workbench) renderJobFilterBar(c *ui.Context, tk *uiTokens) {
 		ui.Box(c).Width(188).Children(func() {
 			prevSort := sortVal
 			sel := uiSelect(c.Key("job-sort"), &sortVal, selectProps{
-				Options: []selectOption{
-					{Value: string(jobapplications.SortAppliedDesc), Label: "排序：投递日期 ↓", Icon: iconArrowDownWideNarrow()},
-					{Value: string(jobapplications.SortAppliedAsc), Label: "排序：投递日期 ↑", Icon: iconArrowUpNarrowWide()},
-					{Value: string(jobapplications.SortUpdatedDesc), Label: "排序：最近更新 ↓", Icon: iconArrowDownWideNarrow()},
-					{Value: string(jobapplications.SortUpdatedAsc), Label: "排序：最近更新 ↑", Icon: iconArrowUpNarrowWide()},
-				},
-				Size: sizeSmall,
+				Options: jobSortOptionsOnce(),
+				Size:    sizeSmall,
 			})
 			sel.Label("排序方式")
 			if sortVal != prevSort {
@@ -276,17 +350,9 @@ const (
 
 func jobStatusMenuItems(app model.JobApplication) []menuItem {
 	if app.Lifecycle == model.JobLifecycleActive {
-		return []menuItem{
-			{Key: "reject", Label: "标为未通过（当前阶段挂）", Icon: iconCircleX(), Danger: true},
-			{Key: "withdrawn", Label: "标为主动放弃", Icon: iconBan()},
-			{Divider: true},
-			{Key: "close_modal", Label: "结束流程（填写原因 / Offer 结果）…", Icon: iconFileText()},
-		}
+		return jobStatusMenuActiveOnce()
 	}
-	return []menuItem{
-		{Key: "reopen", Label: "重新开启流程", Icon: iconRotateCcw()},
-		{Key: "detail", Label: "查看 / 编辑结束原因…", Icon: iconFileText()},
-	}
+	return jobStatusMenuClosedOnce()
 }
 
 func (w *Workbench) renderJobTable(c *ui.Context, tk *uiTokens) {
@@ -393,21 +459,9 @@ func (w *Workbench) renderJobTableRow(c *ui.Context, tk *uiTokens, app model.Job
 		}
 
 		// 3. Inline Stage Selector (with quick close / reopen actions)
-		stageOpts := make([]selectOption, 0, len(model.AllJobStages())+3)
-		for _, st := range model.AllJobStages() {
-			stageOpts = append(stageOpts, selectOption{Value: string(st), Label: st.Label()})
-		}
+		stageOpts := jobRowStageOptionsClosed
 		if app.Lifecycle == model.JobLifecycleActive {
-			stageOpts = append(stageOpts,
-				selectOption{Value: "__divider__", Label: "── 快捷结束流程 ──", Disabled: true},
-				selectOption{Value: "__quick_reject__", Label: "标为未通过（当前阶段挂）"},
-				selectOption{Value: "__open_close_modal__", Label: "更多结束结果 / 原因…"},
-			)
-		} else {
-			stageOpts = append(stageOpts,
-				selectOption{Value: "__divider__", Label: "── 流程状态操作 ──", Disabled: true},
-				selectOption{Value: "__reopen__", Label: "重新开启流程"},
-			)
+			stageOpts = jobRowStageOptionsActive
 		}
 		ui.Box(c).Width(jobColStageWidth).Shrink(0).Children(func() {
 			selectedStage := string(app.Stage)
@@ -433,8 +487,12 @@ func (w *Workbench) renderJobTableRow(c *ui.Context, tk *uiTokens, app model.Job
 		// 4. Lifecycle / Outcome Tag with Quick Close / Reopen Menu
 		ui.Row(c).Width(jobColStatusWidth).Shrink(0).Justify(ui.Start).AlignItems(ui.Center).Children(func() {
 			statusOpen := ui.Local(row, "statusMenuOpen", func() bool { return false })
+			statusMenuFn := jobStatusMenuClosedOnce
+			if app.Lifecycle == model.JobLifecycleActive {
+				statusMenuFn = jobStatusMenuActiveOnce
+			}
 			chosen := uiDropdownMenu(c.Key("status-menu-"+app.ID), statusOpen, dropdownMenuProps{
-				Items: jobStatusMenuItems(app),
+				ItemsFunc: statusMenuFn,
 			}, func(trig ui.Element) {
 				trig.Cursor(ui.CursorPointer).Radius(tk.BorderRadiusSM).Padding(3, 5).
 					Justify(ui.Center).AlignItems(ui.Center).
@@ -587,12 +645,8 @@ func (w *Workbench) renderJobCreateModal(c *ui.Context, tk *uiTokens) {
 						})
 						ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 							ui.Text(c, "当前阶段").FontSize(12).FontWeight(600).TextColor(tk.TextSecondary)
-							opts := make([]selectOption, 0, len(model.AllJobStages()))
-							for _, st := range model.AllJobStages() {
-								opts = append(opts, selectOption{Value: string(st), Label: st.Label()})
-							}
 							uiSelect(c.Key("create-stage"), &w.jobCreateStage, selectProps{
-								Options: opts,
+								Options: jobCreateStageOptions,
 							}).Label("创建当前阶段")
 						})
 					})

@@ -27,12 +27,19 @@ func (w *Workbench) VisibleModules() []backend.ModuleDescriptor {
 
 // IsModuleVisible reports whether modID is currently shown in the workbench navigation.
 func (w *Workbench) IsModuleVisible(modID string) bool {
-	for _, m := range w.VisibleModules() {
-		if m.ID == modID {
-			return true
+	if len(w.modules) == 0 {
+		return false
+	}
+	anyVisible := false
+	for _, m := range w.modules {
+		if !w.hiddenModules[m.ID] {
+			anyVisible = true
+			if m.ID == modID {
+				return true
+			}
 		}
 	}
-	return false
+	return !anyVisible && w.modules[0].ID == modID
 }
 
 func (w *Workbench) hiddenModulesList() []string {
@@ -64,6 +71,7 @@ func (w *Workbench) applyHiddenModules(ids []string) {
 		}
 	}
 	w.hiddenModules = next
+	w.hiddenModulesVer++
 	w.ensureVisibleModuleSelection()
 }
 
@@ -128,6 +136,7 @@ func (w *Workbench) SetModuleVisible(modID string, visible bool) {
 	} else {
 		w.hiddenModules[modID] = true
 	}
+	w.hiddenModulesVer++
 	w.ensureVisibleModuleSelection()
 
 	desired := w.hiddenModulesList()

@@ -108,6 +108,11 @@ func (a *App) ListTrash(ctx context.Context) ([]model.TrashItem, error) {
 	return a.s.ListTrash(ctx, projects.TrashQuery+" UNION ALL "+jobapplications.TrashQuery)
 }
 
+// CountTrash returns the total number of soft-deleted items across all built-in modules.
+func (a *App) CountTrash(ctx context.Context) (int, error) {
+	return a.s.CountTrash(ctx, projects.TrashQuery+" UNION ALL "+jobapplications.TrashQuery)
+}
+
 // RestoreTrash restores a soft-deleted item by dispatching to the owning module service.
 // A missing ID returns ErrNotFound. A task under a deleted project returns
 // ErrParentDeleted. Other attempts to restore an existing live item return ErrConflict.

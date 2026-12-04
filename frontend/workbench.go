@@ -279,8 +279,22 @@ type Workbench struct {
 	projectNames         map[string]string
 	boardTasks           []model.Task // Unfiltered tasks of activeProjectID
 	filteredTasks        []model.Task // Filtered tasks of activeProjectID
+	filteredByStatus     [3][]model.Task
+	boardCardDisplay     map[string]boardCardStrings
 	paletteArchivedTasks []model.Task // Tasks in archived projects for ⌘K search
 	taskAttachments      map[string][]model.Attachment
+
+	// Derived UI render caches & invalidation versions (UI-thread owned).
+	projectsVer        uint64
+	focusTasksVer      uint64
+	paletteArchivedVer uint64
+	jobAppsVer         uint64
+	trashVer           uint64
+	hiddenModulesVer   uint64
+	focusCache         focusDerivedCache
+	paletteCache       commandPaletteCache
+	trashCache         trashDerivedCache
+	faviconURLKeys     map[string]string
 
 	// Board filter state
 	searchQuery    string
@@ -953,11 +967,7 @@ func (w *Workbench) reloadProjects(async bool) {
 	service := w.app.Projects
 	w.loadUI("projects", async, func() func() {
 		ctx := context.Background()
-		all, err := service.ListProjects(ctx, projects.ProjectFilter{})
-		var counts map[string]map[model.Status]int
-		if err == nil {
-			counts, err = service.CountTasks(ctx)
-		}
+		all, counts, err := service.ListProjectsWithCounts(ctx, projects.ProjectFilter{})
 		return func() {
 			if err != nil {
 				return
@@ -978,6 +988,7 @@ func (w *Workbench) reloadProjects(async bool) {
 			w.activeProjects = active
 			w.archivedProjects = archived
 			w.projectSummaries = summaries
+			w.projectsVer++
 			w.rebuildProjectNames()
 
 			if w.activeProjectID != "" {
@@ -991,7 +1002,9 @@ func (w *Workbench) reloadProjects(async bool) {
 				if !found {
 					w.activeProjectID = ""
 					w.boardTasks = nil
+					w.boardCardDisplay = nil
 					w.filteredTasks = nil
+					w.filteredByStatus = [3][]model.Task{}
 					w.allBoardTags = nil
 					w.taskAttachments = make(map[string][]model.Attachment)
 					if !w.hasActiveTaskDraft() {
@@ -1034,7 +1047,9 @@ func (w *Workbench) SelectProject(projectID string) {
 	if w.activeProjectID != projectID {
 		w.boardNeedsReload = false
 		w.boardTasks = nil
+		w.boardCardDisplay = nil
 		w.filteredTasks = nil
+		w.filteredByStatus = [3][]model.Task{}
 		w.allBoardTags = nil
 		w.taskAttachments = make(map[string][]model.Attachment)
 		w.activeProjectID = projectID
@@ -1286,7 +1301,9 @@ func (w *Workbench) ReloadBoardTasks() { w.reloadBoardTasks(false) }
 func (w *Workbench) reloadBoardTasks(async bool) {
 	if w.activeProjectID == "" {
 		w.boardTasks = nil
+		w.boardCardDisplay = nil
 		w.filteredTasks = nil
+		w.filteredByStatus = [3][]model.Task{}
 		w.allBoardTags = nil
 		w.taskAttachments = make(map[string][]model.Attachment)
 		w.pruneAttachmentCaches()
@@ -1370,6 +1387,8 @@ func (w *Workbench) rebuildBoardDerived() {
 		}
 	}
 	w.projectSummaries[w.activeProjectID] = s
+	w.projectsVer++
+	w.rebuildBoardCardDisplay()
 
 	tags := make([]string, 0, len(tagSet))
 	for tag := range tagSet {
@@ -1383,22 +1402,43 @@ func (w *Workbench) rebuildBoardDerived() {
 	w.applyBoardFilters()
 }
 
-// applyBoardFilters recomputes the visible tasks from the loaded board in memory.
+// applyBoardFilters recomputes the visible tasks and per-column buckets from the loaded board in memory.
 func (w *Workbench) applyBoardFilters() {
+	var cols [3][]model.Task
 	if !w.HasBoardFilters() {
 		w.filteredTasks = slices.Clone(w.boardTasks)
+		for _, t := range w.filteredTasks {
+			if t.Status.Valid() {
+				cols[columnOrder(t.Status)] = append(cols[columnOrder(t.Status)], t)
+			}
+		}
+		w.filteredByStatus = cols
 		return
 	}
-	filter := projects.TaskFilter{
+	matcher := projects.TaskFilter{
 		Query:    w.searchQuery,
 		Tags:     w.tagFilters,
 		Priority: model.Priority(w.priorityFilter),
 	}
-	today := w.now().Local().Format("2006-01-02")
-	soonCutoff := w.now().Local().AddDate(0, 0, 7).Format("2006-01-02")
+	var today, soonCutoff string
+	if w.dueDateFilter == "overdue" || w.dueDateFilter == "due_soon" {
+		nowLocal := w.now().Local()
+		today = nowLocal.Format("2006-01-02")
+		if w.dueDateFilter == "due_soon" {
+			soonCutoff = nowLocal.AddDate(0, 0, 7).Format("2006-01-02")
+		}
+	}
+	wantedTags := make([]string, 0, len(matcher.Tags))
+	for _, tag := range matcher.Tags {
+		wantedTags = append(wantedTags, strings.TrimSpace(tag))
+	}
+	queryText := strings.ToLower(strings.TrimSpace(matcher.Query))
 	filtered := make([]model.Task, 0, len(w.boardTasks))
 	for _, t := range w.boardTasks {
-		if !filter.Matches(t) {
+		if matcher.Priority != "" && t.Priority != matcher.Priority {
+			continue
+		}
+		if !taskMatchesTagsAndQuery(t, wantedTags, queryText) {
 			continue
 		}
 		switch w.dueDateFilter {
@@ -1416,8 +1456,29 @@ func (w *Workbench) applyBoardFilters() {
 			}
 		}
 		filtered = append(filtered, t)
+		if t.Status.Valid() {
+			cols[columnOrder(t.Status)] = append(cols[columnOrder(t.Status)], t)
+		}
 	}
 	w.filteredTasks = filtered
+	w.filteredByStatus = cols
+}
+
+func taskMatchesTagsAndQuery(t model.Task, wantedTags []string, queryText string) bool {
+	for _, wanted := range wantedTags {
+		if !slices.Contains(t.Tags, wanted) {
+			return false
+		}
+	}
+	if queryText == "" || model.ContainsFold(t.Title, queryText) || model.ContainsFold(t.Description, queryText) {
+		return true
+	}
+	for _, tag := range t.Tags {
+		if model.ContainsFold(tag, queryText) {
+			return true
+		}
+	}
+	return false
 }
 
 // HasBoardFilters reports whether any search, priority, due date, or tag filter is active on the board.
@@ -1450,15 +1511,16 @@ func (w *Workbench) ToggleTagFilter(tag string) {
 	w.rebuildBoardDerived()
 }
 
+func (w *Workbench) tasksInColumn(status model.Status) []model.Task {
+	if !status.Valid() {
+		return nil
+	}
+	return w.filteredByStatus[columnOrder(status)]
+}
+
 // TasksInColumn returns the visible tasks for the given status column.
 func (w *Workbench) TasksInColumn(status model.Status) []model.Task {
-	var out []model.Task
-	for _, t := range w.filteredTasks {
-		if t.Status == status {
-			out = append(out, t)
-		}
-	}
-	return out
+	return slices.Clone(w.tasksInColumn(status))
 }
 
 // UnfilteredTasksInColumn returns all tasks in the active project for the given status column.
@@ -2728,6 +2790,7 @@ func (w *Workbench) reloadTrash(async bool) {
 				return
 			}
 			w.trashItems = items
+			w.trashVer++
 			w.rebuildProjectNames()
 		}
 	})
@@ -2788,6 +2851,7 @@ func (w *Workbench) RestoreTrashItem(item model.TrashItem) {
 
 func (w *Workbench) removeRestoredTrashItem(item model.TrashItem) {
 	w.trashItems = slices.DeleteFunc(w.trashItems, func(t model.TrashItem) bool { return t.Kind == item.Kind && t.ID == item.ID })
+	w.trashVer++
 	w.rebuildProjectNames()
 	w.reloadTrash(true)
 }
@@ -2926,33 +2990,28 @@ func (w *Workbench) reloadSettings(async bool) {
 	initialHidden := w.hiddenModulesList()
 	w.loadUI("settings", async, func() func() {
 		ctx := context.Background()
-		th, themeErr := settings.Theme(ctx)
+		ws := settings.LoadWorkbenchSettings(ctx)
 		pol, policyErr := backups.GetPolicy(ctx)
-		st, statusErr := backups.Status(ctx)
-		managed, managedErr := backups.ListManagedBackups(ctx)
-		upPol, upErr := settings.UpdateCheckPolicy(ctx)
-		hidden, hiddenErr := settings.HiddenModules(ctx)
+		st, managed, backupStateErr := backups.StatusAndManagedBackups(ctx)
 		return func() {
 			if !w.settingWritePending(themePreference) {
-				if themeErr == nil && w.themeSetting == initialTheme {
-					w.themeSetting = th
+				if ws.ThemeErr == nil && w.themeSetting == initialTheme {
+					w.themeSetting = ws.Theme
 				}
 				w.themeSegmentIdx = themeSegmentForSetting(w.themeSetting)
 			}
 			if policyErr == nil && !w.settingWritePending(backupPreference) && w.backupPolicyDraft() == initialPolicy {
 				w.applyBackupPolicy(pol)
 			}
-			if statusErr == nil {
+			if backupStateErr == nil {
 				w.backupStatus = st
-			}
-			if managedErr == nil {
 				w.managedBackups = managed
 			}
-			if upErr == nil && !w.settingWritePending(updateCheckPreference) && w.updateCheckPolicyDraft() == initialUpdateCheck {
-				w.applyUpdateCheckPolicy(upPol)
+			if ws.UpdateCheckErr == nil && !w.settingWritePending(updateCheckPreference) && w.updateCheckPolicyDraft() == initialUpdateCheck {
+				w.applyUpdateCheckPolicy(ws.UpdateCheckPolicy)
 			}
-			if hiddenErr == nil && !w.settingWritePending(modulesPreference) && slices.Equal(w.hiddenModulesList(), initialHidden) {
-				w.applyHiddenModules(hidden)
+			if ws.HiddenModulesErr == nil && !w.settingWritePending(modulesPreference) && slices.Equal(w.hiddenModulesList(), initialHidden) {
+				w.applyHiddenModules(ws.HiddenModules)
 			}
 		}
 	})
@@ -3162,13 +3221,10 @@ func (w *Workbench) RunDueBackupNow() {
 	}
 	w.runAsyncTask("正在检查并执行到期自动备份...", func(ctx context.Context) func() {
 		path, err := w.app.Backups.RunDue(ctx)
-		st, stErr := w.app.Backups.Status(ctx)
-		managed, managedErr := w.app.Backups.ListManagedBackups(ctx)
+		st, managed, stErr := w.app.Backups.StatusAndManagedBackups(ctx)
 		return func() {
 			if stErr == nil {
 				w.backupStatus = st
-			}
-			if managedErr == nil {
 				w.managedBackups = managed
 			}
 			if err != nil {
@@ -3256,12 +3312,19 @@ func (w *Workbench) applyRestoredState(res backup.RestoreResult) {
 	w.boardNeedsReload = false
 	w.activeProjectID = ""
 	w.focusTasks = nil
+	w.focusTasksVer++
 	w.hiddenModules = make(map[string]bool)
+	w.hiddenModulesVer++
 	w.boardTasks = nil
+	w.boardCardDisplay = nil
 	w.filteredTasks = nil
+	w.filteredByStatus = [3][]model.Task{}
+	w.paletteArchivedTasks = nil
+	w.paletteArchivedVer++
 	w.allBoardTags = nil
 	w.taskAttachments = make(map[string][]model.Attachment)
 	w.projectNames = make(map[string]string)
+	w.projectsVer++
 	w.searchQuery = ""
 	w.priorityFilter = ""
 	w.tagFilters = nil
@@ -3269,6 +3332,7 @@ func (w *Workbench) applyRestoredState(res backup.RestoreResult) {
 	w.trashSearch = ""
 	w.trashKindFilter = ""
 	w.trashItems = nil
+	w.trashVer++
 	w.trashParentErrModalOpen = false
 	w.trashOrphanTask = nil
 	w.trashOrphanParent = nil
@@ -3297,6 +3361,7 @@ func (w *Workbench) applyRestoredState(res backup.RestoreResult) {
 
 	// Reset Job Applications UI/filter/modal/draft state cleanly without writing old drafts into restored DB.
 	w.jobApps = nil
+	w.jobAppsVer++
 	w.filteredJobApps = nil
 	w.jobStats = model.JobApplicationStats{}
 	w.jobSearchQuery = ""

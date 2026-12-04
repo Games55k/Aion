@@ -129,8 +129,7 @@ func normalizeTask(in TaskInput, defaults bool) (TaskInput, error) {
 		return in, invalid("invalid status or priority")
 	}
 	if in.DueDate != "" {
-		d, err := time.Parse("2006-01-02", in.DueDate)
-		if err != nil || d.Format("2006-01-02") != in.DueDate {
+		if !model.ValidCalendarDate(in.DueDate) {
 			return in, invalid("due_date must be a real YYYY-MM-DD calendar date")
 		}
 	}
@@ -176,7 +175,7 @@ func parseOptional(value sql.NullString) (*time.Time, error) {
 	if !value.Valid {
 		return nil, nil
 	}
-	t, err := time.Parse(time.RFC3339Nano, value.String)
+	t, err := model.ParseTimestamp(value.String)
 	if err != nil {
 		return nil, err
 	}
@@ -194,45 +193,117 @@ func scanProject(row scanner) (model.Project, error) {
 	if err != nil {
 		return p, err
 	}
-	if p.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
+	if p.CreatedAt, err = model.ParseTimestamp(created); err != nil {
 		return p, err
 	}
-	if p.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated); err != nil {
+	if p.UpdatedAt, err = model.ParseTimestamp(updated); err != nil {
 		return p, err
 	}
 	p.DeletedAt, err = parseOptional(deleted)
 	return p, err
 }
 
+func decodeTagsJSON(raw string) ([]string, error) {
+	if raw == "[]" {
+		return []string{}, nil
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func decodeSubtasksJSON(raw string) ([]model.Subtask, error) {
+	if raw == "[]" {
+		return []model.Subtask{}, nil
+	}
+	var out []model.Subtask
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func scanTask(row scanner) (model.Task, error) {
+	t, _, err := scanTaskFiltered(row, nil, "")
+	return t, err
+}
+
+func scanTaskFiltered(row scanner, wantedTags []string, queryText string) (model.Task, bool, error) {
 	var t model.Task
-	var tags, subtasks, created, updated string
+	var tagsRaw, subtasksRaw, created, updated string
 	var completed, deleted sql.NullString
 	err := row.Scan(&t.ID, &t.ProjectID, &t.Title, &t.Description, &t.Status, &t.Priority,
-		&tags, &subtasks, &t.DueDate, &t.Position, &created, &updated, &completed, &deleted)
+		&tagsRaw, &subtasksRaw, &t.DueDate, &t.Position, &created, &updated, &completed, &deleted)
 	if errors.Is(err, sql.ErrNoRows) {
-		return t, model.ErrNotFound
+		return t, false, model.ErrNotFound
 	}
 	if err != nil {
-		return t, err
+		return t, false, err
 	}
-	if err = json.Unmarshal([]byte(tags), &t.Tags); err != nil {
-		return t, err
+	tagsDecoded := false
+	if len(wantedTags) > 0 {
+		if tagsRaw == "[]" {
+			return model.Task{}, false, nil
+		}
+		if t.Tags, err = decodeTagsJSON(tagsRaw); err != nil {
+			return t, false, err
+		}
+		tagsDecoded = true
+		for _, wanted := range wantedTags {
+			found := false
+			for _, tag := range t.Tags {
+				if tag == wanted {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return model.Task{}, false, nil
+			}
+		}
 	}
-	if err = json.Unmarshal([]byte(subtasks), &t.Subtasks); err != nil {
-		return t, err
+	if queryText != "" && !model.ContainsFold(t.Title, queryText) && !model.ContainsFold(t.Description, queryText) {
+		if !tagsDecoded {
+			if tagsRaw == "[]" {
+				return model.Task{}, false, nil
+			}
+			if t.Tags, err = decodeTagsJSON(tagsRaw); err != nil {
+				return t, false, err
+			}
+			tagsDecoded = true
+		}
+		matchedTag := false
+		for _, tag := range t.Tags {
+			if model.ContainsFold(tag, queryText) {
+				matchedTag = true
+				break
+			}
+		}
+		if !matchedTag {
+			return model.Task{}, false, nil
+		}
 	}
-	if t.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
-		return t, err
+	if !tagsDecoded {
+		if t.Tags, err = decodeTagsJSON(tagsRaw); err != nil {
+			return t, false, err
+		}
 	}
-	if t.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated); err != nil {
-		return t, err
+	if t.Subtasks, err = decodeSubtasksJSON(subtasksRaw); err != nil {
+		return t, false, err
+	}
+	if t.CreatedAt, err = model.ParseTimestamp(created); err != nil {
+		return t, false, err
+	}
+	if t.UpdatedAt, err = model.ParseTimestamp(updated); err != nil {
+		return t, false, err
 	}
 	if t.CompletedAt, err = parseOptional(completed); err != nil {
-		return t, err
+		return t, false, err
 	}
 	t.DeletedAt, err = parseOptional(deleted)
-	return t, err
+	return t, err == nil, err
 }
 
 func projectByID(ctx context.Context, tx *sql.Tx, id string) (model.Project, error) {

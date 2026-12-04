@@ -3,7 +3,9 @@ package backup
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
+	"compress/flate"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -18,6 +20,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -72,9 +75,10 @@ type manifest struct {
 	Files         []fileRecord `json:"files"`
 }
 type attachment struct {
-	name string
-	size int64
-	hash string
+	name      string
+	size      int64
+	hash      string
+	mediaType string
 }
 type schemaObject struct{ Kind, Name, Table, SQL string }
 
@@ -151,17 +155,77 @@ func (r contextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
-func copyHash(ctx context.Context, dst io.Writer, src io.Reader, limit int64) (int64, string, error) {
+const backupCopyBufSize = 64 << 10
+
+var fastFlatePool = sync.Pool{
+	New: func() any {
+		w, err := flate.NewWriter(io.Discard, flate.BestSpeed)
+		if err != nil {
+			return nil
+		}
+		return w
+	},
+}
+
+type pooledFlateWriter struct {
+	w *flate.Writer
+}
+
+func (p *pooledFlateWriter) Write(b []byte) (int, error) {
+	return p.w.Write(b)
+}
+
+func (p *pooledFlateWriter) Close() error {
+	if p.w == nil {
+		return nil
+	}
+	err := p.w.Close()
+	p.w.Reset(io.Discard)
+	fastFlatePool.Put(p.w)
+	p.w = nil
+	return err
+}
+
+func newFastFlateWriter(out io.Writer) (io.WriteCloser, error) {
+	if w, ok := fastFlatePool.Get().(*flate.Writer); ok && w != nil {
+		w.Reset(out)
+		return &pooledFlateWriter{w: w}, nil
+	}
+	w, err := flate.NewWriter(out, flate.BestSpeed)
+	if err != nil {
+		return nil, err
+	}
+	return &pooledFlateWriter{w: w}, nil
+}
+
+func copyHashBuf(ctx context.Context, dst io.Writer, src io.Reader, limit int64, buf []byte) (int64, string, error) {
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(contextReader{ctx, src}, limit+1))
+	n, err := io.CopyBuffer(io.MultiWriter(dst, h), io.LimitReader(contextReader{ctx, src}, limit+1), buf)
 	if err == nil && n > limit {
 		err = invalid("file exceeds size limit")
 	}
 	return n, hex.EncodeToString(h.Sum(nil)), err
 }
 
+func shouldStoreUncompressed(mediaType string) bool {
+	if i := strings.IndexByte(mediaType, ';'); i >= 0 {
+		mediaType = mediaType[:i]
+	}
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "image/heic", "image/heif",
+		"video/mp4", "video/quicktime", "video/webm", "video/x-matroska",
+		"audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/flac", "audio/webm",
+		"application/zip", "application/gzip", "application/x-gzip", "application/x-7z-compressed",
+		"application/x-rar-compressed", "application/x-bzip2", "application/x-xz", "application/zstd",
+		"application/pdf", "font/woff2":
+		return true
+	default:
+		return false
+	}
+}
+
 func readAttachments(ctx context.Context, db *sql.DB) ([]attachment, error) {
-	rows, err := db.QueryContext(ctx, "SELECT storage_name,size,sha256 FROM attachments ORDER BY storage_name")
+	rows, err := db.QueryContext(ctx, "SELECT storage_name,size,sha256,media_type FROM attachments ORDER BY storage_name")
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +233,7 @@ func readAttachments(ctx context.Context, db *sql.DB) ([]attachment, error) {
 	var out []attachment
 	for rows.Next() {
 		var a attachment
-		if err := rows.Scan(&a.name, &a.size, &a.hash); err != nil {
+		if err := rows.Scan(&a.name, &a.size, &a.hash, &a.mediaType); err != nil {
 			return nil, err
 		}
 		if !safeComponent(a.name) || a.size < 0 || a.size > MaxFileBytes || !validHash(a.hash) {
@@ -328,7 +392,9 @@ func (s *Service) writeArchive(ctx context.Context, snap *exportSnapshot, destin
 		_ = os.Remove(tempPath)
 	}()
 	archiveSum := sha256.New()
-	zw := zip.NewWriter(io.MultiWriter(f, archiveSum))
+	bw := bufio.NewWriterSize(f, backupCopyBufSize)
+	zw := zip.NewWriter(io.MultiWriter(bw, archiveSum))
+	zw.RegisterCompressor(zip.Deflate, newFastFlateWriter)
 	zipClosed := false
 	defer func() {
 		if !zipClosed {
@@ -336,6 +402,7 @@ func (s *Service) writeArchive(ctx context.Context, snap *exportSnapshot, destin
 		}
 	}()
 	m := manifest{Version: FormatVersion, SchemaVersion: store.SchemaVersion, CreatedAt: s.now().UTC(), Kind: kind}
+	copyBuf := make([]byte, backupCopyBufSize)
 	var total int64
 	add := func(name, path string, expected *attachment) error {
 		src, err := openRegular(path)
@@ -350,11 +417,15 @@ func (s *Service) writeArchive(ctx context.Context, snap *exportSnapshot, destin
 		if st.Size() > MaxFileBytes || st.Size() > MaxTotalBytes-maxManifestBytes-total {
 			return invalid("backup exceeds size limit")
 		}
-		w, err := zw.Create(name)
+		method := zip.Deflate
+		if expected != nil && shouldStoreUncompressed(expected.mediaType) {
+			method = zip.Store
+		}
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: method})
 		if err != nil {
 			return err
 		}
-		n, h, err := copyHash(ctx, w, src, MaxFileBytes)
+		n, h, err := copyHashBuf(ctx, w, src, MaxFileBytes, copyBuf)
 		if err != nil {
 			return err
 		}
@@ -389,6 +460,9 @@ func (s *Service) writeArchive(ctx context.Context, snap *exportSnapshot, destin
 	}
 	zipClosed = true
 	if err = zw.Close(); err != nil {
+		return "", err
+	}
+	if err = bw.Flush(); err != nil {
 		return "", err
 	}
 	st, err := f.Stat()
@@ -574,6 +648,8 @@ func (s *Service) stage(ctx context.Context, source string, expected []schemaObj
 		return "", err
 	}
 	records := make(map[string]fileRecord, len(m.Files))
+	copyBuf := make([]byte, backupCopyBufSize)
+	outBuf := bufio.NewWriterSize(nil, backupCopyBufSize)
 	for _, rec := range m.Files {
 		e, ok := entries[rec.Path]
 		if !ok || rec.Path == "manifest.json" || !validEntry(rec.Path) || rec.Size < 0 || rec.Size > MaxFileBytes || uint64(rec.Size) != e.UncompressedSize64 || !validHash(rec.SHA256) {
@@ -592,12 +668,13 @@ func (s *Service) stage(ctx context.Context, source string, expected []schemaObj
 			r.Close()
 			return "", err
 		}
-		n, h, copyErr := copyHash(ctx, out, r, rec.Size)
+		outBuf.Reset(out)
+		n, h, copyErr := copyHashBuf(ctx, outBuf, r, rec.Size, copyBuf)
 		if zipErr := wrapZipErr(errors.Join(copyErr, r.Close())); zipErr != nil {
 			_ = out.Close()
 			return "", zipErr
 		}
-		if err = out.Close(); err != nil {
+		if err = errors.Join(outBuf.Flush(), out.Close()); err != nil {
 			return "", err
 		}
 		if n != rec.Size || h != rec.SHA256 {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"slices"
-	"time"
 
 	"aion/backend/model"
 )
@@ -26,7 +25,7 @@ func (s *Store) ListTrash(ctx context.Context, query string) ([]model.TrashItem,
 			if err := rows.Scan(&item.ID, &item.Kind, &item.Name, &item.ProjectID, &deleted); err != nil {
 				return err
 			}
-			item.DeletedAt, err = time.Parse(time.RFC3339Nano, deleted)
+			item.DeletedAt, err = model.ParseTimestamp(deleted)
 			if err != nil {
 				return err
 			}
@@ -47,4 +46,13 @@ func (s *Store) ListTrash(ctx context.Context, query string) ([]model.TrashItem,
 		return cmp.Compare(x.ID, y.ID)
 	})
 	return items, nil
+}
+
+// CountTrash returns the number of rows matched by query in a single read snapshot.
+func (s *Store) CountTrash(ctx context.Context, query string) (int, error) {
+	var count int
+	err := s.Read(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM ("+query+")").Scan(&count)
+	})
+	return count, err
 }

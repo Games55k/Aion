@@ -111,6 +111,81 @@ func (s *Settings) SetUpdateCheckPolicy(ctx context.Context, pol UpdateCheckPoli
 	return s.Set(ctx, "app.update_check", pol)
 }
 
+// WorkbenchSettings bundles the core workbench preferences read together in one transaction.
+type WorkbenchSettings struct {
+	Theme             string
+	ThemeErr          error
+	UpdateCheckPolicy UpdateCheckPolicy
+	UpdateCheckErr    error
+	HiddenModules     []string
+	HiddenModulesErr  error
+}
+
+// LoadWorkbenchSettings reads theme, update-check policy, and hidden modules in a single SQLite read snapshot.
+func (s *Settings) LoadWorkbenchSettings(ctx context.Context) WorkbenchSettings {
+	res := WorkbenchSettings{
+		Theme:             "system",
+		UpdateCheckPolicy: DefaultUpdateCheckPolicy(),
+		HiddenModules:     []string{},
+	}
+	raw := make(map[string]string, 3)
+	err := s.s.Read(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, "SELECT key, value FROM settings WHERE key IN ('app.theme', 'app.update_check', 'app.hidden_modules')")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var k, v string
+			if err := rows.Scan(&k, &v); err != nil {
+				return err
+			}
+			raw[k] = v
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		res.ThemeErr = err
+		res.UpdateCheckErr = err
+		res.HiddenModulesErr = err
+		return res
+	}
+	if v, ok := raw["app.theme"]; ok {
+		var th string
+		if err := json.Unmarshal([]byte(v), &th); err != nil {
+			res.Theme = ""
+			res.ThemeErr = err
+		} else {
+			res.Theme = th
+		}
+	}
+	if v, ok := raw["app.update_check"]; ok {
+		var pol UpdateCheckPolicy
+		if err := json.Unmarshal([]byte(v), &pol); err != nil {
+			res.UpdateCheckPolicy = UpdateCheckPolicy{}
+			res.UpdateCheckErr = err
+		} else {
+			if pol.Interval < minUpdateCheckInterval || pol.Interval > maxUpdateCheckInterval {
+				pol.Interval = defaultUpdateCheckInterval
+			}
+			res.UpdateCheckPolicy = pol
+		}
+	}
+	if v, ok := raw["app.hidden_modules"]; ok {
+		var hidden []string
+		if err := json.Unmarshal([]byte(v), &hidden); err != nil {
+			res.HiddenModules = nil
+			res.HiddenModulesErr = err
+		} else if norm, err := normalizeModuleIDs(hidden); err != nil {
+			res.HiddenModules = nil
+			res.HiddenModulesErr = err
+		} else {
+			res.HiddenModules = norm
+		}
+	}
+	return res
+}
+
 // HiddenModules returns the sorted, deduplicated IDs of modules hidden in the workbench UI.
 // Hiding a module never deletes its data; newly added built-in modules are visible by default.
 func (s *Settings) HiddenModules(ctx context.Context) ([]string, error) {

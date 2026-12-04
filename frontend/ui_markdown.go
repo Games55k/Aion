@@ -14,7 +14,19 @@ type highlightedCode struct {
 	spans     []ui.Span
 }
 
+var (
+	lightCodeTheme = buildCodeTheme(&lightTokens)
+	darkCodeTheme  = buildCodeTheme(&darkTokens)
+)
+
 func codeTheme(tk *uiTokens) *editor.Theme {
+	if tk.Dark {
+		return darkCodeTheme
+	}
+	return lightCodeTheme
+}
+
+func buildCodeTheme(tk *uiTokens) *editor.Theme {
 	ct := &editor.Theme{Background: tk.BgContainer, Text: tk.Text}
 	set := func(k editor.TokenKind, col ui.Color) { ct.Tokens[k] = editor.TokenStyle{Color: col} }
 	for _, k := range []editor.TokenKind{editor.TokenText, editor.TokenVariable, editor.TokenEscape} {

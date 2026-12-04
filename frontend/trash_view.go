@@ -18,6 +18,46 @@ var trashKindOptions = []selectOption{
 	{Value: jobapplications.TrashKind, Label: "仅看求职投递"},
 }
 
+type trashDerivedCache struct {
+	valid           bool
+	trashVer        uint64
+	trashLen        int
+	projectsVer     uint64
+	search          string
+	kindFilter      string
+	deletedProjects map[string]string
+	filtered        []model.TrashItem
+}
+
+func (w *Workbench) ensureTrashDerived() *trashDerivedCache {
+	c := &w.trashCache
+	itemsChanged := !c.valid || c.trashVer != w.trashVer || c.trashLen != len(w.trashItems)
+	if !itemsChanged && c.projectsVer == w.projectsVer && c.search == w.trashSearch && c.kindFilter == w.trashKindFilter {
+		return c
+	}
+	if itemsChanged {
+		if len(w.trashItems) > 0 {
+			deleted := make(map[string]string)
+			for _, it := range w.trashItems {
+				if it.Kind == projects.TrashProject {
+					deleted[it.ID] = it.Name
+				}
+			}
+			c.deletedProjects = deleted
+		} else {
+			c.deletedProjects = nil
+		}
+		c.trashVer = w.trashVer
+		c.trashLen = len(w.trashItems)
+	}
+	c.projectsVer = w.projectsVer
+	c.search = w.trashSearch
+	c.kindFilter = w.trashKindFilter
+	c.filtered = w.filterTrashItems()
+	c.valid = true
+	return c
+}
+
 func (w *Workbench) filterTrashItems() []model.TrashItem {
 	if len(w.trashItems) == 0 {
 		return nil
@@ -33,7 +73,7 @@ func (w *Workbench) filterTrashItems() []model.TrashItem {
 		}
 		if query != "" {
 			projName := w.projectNames[it.ProjectID]
-			if !strings.Contains(strings.ToLower(it.Name), query) && !strings.Contains(strings.ToLower(projName), query) {
+			if !model.ContainsFold(it.Name, query) && !model.ContainsFold(projName, query) {
 				continue
 			}
 		}
@@ -43,17 +83,9 @@ func (w *Workbench) filterTrashItems() []model.TrashItem {
 }
 
 func (w *Workbench) renderTrashView(c *ui.Context, tk *uiTokens) {
-	// Map deleted project IDs only when the recycle bin is non-empty
-	var deletedProjects map[string]string
-	if len(w.trashItems) > 0 {
-		deletedProjects = make(map[string]string)
-		for _, it := range w.trashItems {
-			if it.Kind == projects.TrashProject {
-				deletedProjects[it.ID] = it.Name
-			}
-		}
-	}
-	filtered := w.filterTrashItems()
+	tc := w.ensureTrashDerived()
+	deletedProjects := tc.deletedProjects
+	filtered := tc.filtered
 
 	ui.Scroll(c).Fill().Background(tk.BgLayout).Children(func() {
 		ui.Column(c).Padding(40, 64, 56, 64).Gap(28).MaxWidth(960).AlignSelf(ui.Stretch).Children(func() {
@@ -95,7 +127,7 @@ func (w *Workbench) renderTrashView(c *ui.Context, tk *uiTokens) {
 				})
 
 				if w.trashSearch != beforeSearch || w.trashKindFilter != beforeKind {
-					filtered = w.filterTrashItems()
+					filtered = w.ensureTrashDerived().filtered
 				}
 
 				if strings.TrimSpace(w.trashSearch) != "" || w.trashKindFilter != "" {
@@ -107,7 +139,7 @@ func (w *Workbench) renderTrashView(c *ui.Context, tk *uiTokens) {
 					}).Clicked() {
 						w.trashSearch = ""
 						w.trashKindFilter = ""
-						filtered = w.trashItems
+						filtered = w.ensureTrashDerived().filtered
 					}
 				}
 			})

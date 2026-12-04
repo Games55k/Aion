@@ -121,14 +121,19 @@ func tagColorsFor(tk *uiTokens, color tagColor, v tagVariant) tagColors {
 	if status, ok := tagStatus(tk, color); ok {
 		return tinted(status[0], status[1], status[2])
 	}
-	if name := string(color); name != "" {
-		if _, okBase := tk.Color(strings.ToUpper(name[:1]) + name[1:]); okBase {
-			title := strings.ToUpper(name[:1]) + name[1:]
-			active, _ := tk.Color(title + "Active")
-			fill3, _ := tk.Color(title + "FillTertiary")
-			fill4, _ := tk.Color(title + "FillQuaternary")
-			return tinted(active, fill3, fill4)
-		}
+	switch color {
+	case tagOrange:
+		return tinted(tk.OrangeActive, tk.OrangeFillTertiary, tk.OrangeFillQuaternary)
+	case tagGreen:
+		return tinted(tk.GreenActive, tk.GreenFillTertiary, tk.GreenFillQuaternary)
+	case tagCyan:
+		return tinted(tk.CyanActive, tk.CyanFillTertiary, tk.CyanFillQuaternary)
+	case tagBlue:
+		return tinted(tk.BlueActive, tk.BlueFillTertiary, tk.BlueFillQuaternary)
+	case tagPurple:
+		return tinted(tk.PurpleActive, tk.PurpleFillTertiary, tk.PurpleFillQuaternary)
+	case tagGray:
+		return tinted(tk.GrayActive, tk.GrayFillTertiary, tk.GrayFillQuaternary)
 	}
 	return tagColors{}
 }
@@ -212,10 +217,41 @@ var isApple = sync.OnceValue(appleDevice)
 
 func appleDevice() bool { return runtime.GOOS == "darwin" || runtime.GOOS == "ios" }
 
+type parsedHotkeyCacheEntry struct {
+	parts []string
+	mods  ui.Modifiers
+	key   ui.Key
+	ok    bool
+}
+
+var (
+	hotkeyCacheMu sync.RWMutex
+	hotkeyCache   = make(map[string]parsedHotkeyCacheEntry, 8)
+)
+
+func cachedHotkey(keys string) parsedHotkeyCacheEntry {
+	hotkeyCacheMu.RLock()
+	entry, ok := hotkeyCache[keys]
+	hotkeyCacheMu.RUnlock()
+	if ok {
+		return entry
+	}
+	parts := splitHotkeyParts(keys)
+	mods, key, valid := parseHotkey(keys, isApple())
+	entry = parsedHotkeyCacheEntry{parts: parts, mods: mods, key: key, ok: valid}
+	hotkeyCacheMu.Lock()
+	if len(hotkeyCache) >= 64 {
+		clear(hotkeyCache)
+	}
+	hotkeyCache[keys] = entry
+	hotkeyCacheMu.Unlock()
+	return entry
+}
+
 func uiHotkey(c *ui.Context, keys string, p hotkeyProps) ui.Element {
 	tk := tokensOf(c)
 	apple := isApple()
-	parts := splitHotkeyParts(keys)
+	parts := cachedHotkey(keys).parts
 	root := ui.Row(c).Gap(2).AlignItems(ui.Center).Shrink(0)
 	root.Children(func() {
 		capGap := float32(6)
@@ -320,7 +356,8 @@ func startCase(s string) string {
 }
 
 func hotkeyBinding(keys string) (ui.Modifiers, ui.Key, bool) {
-	return parseHotkey(keys, isApple())
+	entry := cachedHotkey(keys)
+	return entry.mods, entry.key, entry.ok
 }
 
 var namedKeys = map[string]ui.Key{

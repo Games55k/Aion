@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -201,12 +203,19 @@ func (s *Service) Status(ctx context.Context) (AutoStatus, error) {
 // ListManagedBackups returns locally tracked automatic and pre-restore safety archives,
 // newest first, without acquiring Store or backup operation locks.
 func (s *Service) ListManagedBackups(ctx context.Context) ([]ManagedBackup, error) {
+	_, managed, err := s.StatusAndManagedBackups(ctx)
+	return managed, err
+}
+
+// StatusAndManagedBackups reads automatic backup status and locally tracked archives
+// in a single pass over the state file, without acquiring Store or backup operation locks.
+func (s *Service) StatusAndManagedBackups(ctx context.Context) (AutoStatus, []ManagedBackup, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return AutoStatus{}, nil, err
 	}
 	st, err := s.loadState()
 	if err != nil {
-		return nil, err
+		return AutoStatus{}, nil, err
 	}
 	out := make([]ManagedBackup, 0, len(st.Files)+len(st.Safety))
 	for _, f := range st.Files {
@@ -221,16 +230,13 @@ func (s *Service) ListManagedBackups(ctx context.Context) ([]ManagedBackup, erro
 		}
 		out = append(out, ManagedBackup{Path: f.Path, Kind: "safety", CreatedAt: f.CreatedAt})
 	}
-	for i := 1; i < len(out); i++ {
-		cur := out[i]
-		j := i - 1
-		for j >= 0 && (out[j].CreatedAt.Before(cur.CreatedAt) || (out[j].CreatedAt.Equal(cur.CreatedAt) && out[j].Path < cur.Path)) {
-			out[j+1] = out[j]
-			j--
+	slices.SortFunc(out, func(a, b ManagedBackup) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
 		}
-		out[j+1] = cur
-	}
-	return out, nil
+		return cmp.Compare(b.Path, a.Path)
+	})
+	return st.AutoStatus, out, nil
 }
 
 func archiveHash(ctx context.Context, path string) (string, error) {
@@ -239,7 +245,8 @@ func archiveHash(ctx context.Context, path string) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	_, h, err := copyHash(ctx, io.Discard, f, MaxArchiveBytes)
+	buf := make([]byte, backupCopyBufSize)
+	_, h, err := copyHashBuf(ctx, io.Discard, f, MaxArchiveBytes, buf)
 	return h, err
 }
 

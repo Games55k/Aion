@@ -254,11 +254,15 @@ func ParseCalendarDate(raw string) (time.Time, error) {
 	if len(trimmed) != len("2006-01-02") {
 		return time.Time{}, fmt.Errorf("%w: date must use YYYY-MM-DD format", ErrInvalid)
 	}
-	parsed, err := time.ParseInLocation("2006-01-02", trimmed, time.Local)
-	if err != nil || parsed.Format("2006-01-02") != trimmed {
-		return time.Time{}, fmt.Errorf("%w: invalid calendar date %q", ErrInvalid, raw)
+	if trimmed[4] == '-' && trimmed[7] == '-' {
+		year, okY := parseDigits4(trimmed[0:4])
+		month, okM := parseDigits2(trimmed[5:7])
+		day, okD := parseDigits2(trimmed[8:10])
+		if okY && okM && okD && validCalendarYMD(year, month, day) {
+			return time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.Local), nil
+		}
 	}
-	return parsed, nil
+	return time.Time{}, fmt.Errorf("%w: invalid calendar date %q", ErrInvalid, raw)
 }
 
 // ValidateJobURL verifies that raw is a valid HTTP or HTTPS URL with a host.

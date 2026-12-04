@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -1092,5 +1093,109 @@ func TestRestoreWithEscapedDatabasePath(t *testing.T) {
 	policy, err := service.GetPolicy(testCtx)
 	if err != nil || policy.Directory != localDir {
 		t.Fatalf("local backup directory lost: %+v, %v", policy, err)
+	}
+}
+
+// Export stores already-compressed attachment formats without re-deflating while still deflating text/SQLite and round-tripping byte-for-byte.
+func TestExportStoresPrecompressedAttachmentsAndRoundTrips(t *testing.T) {
+	s := testStore(t)
+	pngBytes := bytes.Repeat([]byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4}, 256)
+	txtBytes := bytes.Repeat([]byte("compressible plain text payload\n"), 256)
+	pngHash := sha256.Sum256(pngBytes)
+	txtHash := sha256.Sum256(txtBytes)
+	if err := os.WriteFile(filepath.Join(s.AttachmentsDir(), "img.png"), pngBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.AttachmentsDir(), "note.txt"), txtBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	err := s.Exclusive(testCtx, func(db *sql.DB) error {
+		if _, err := db.Exec(`INSERT INTO projects(id,name,icon,description,archived,created_at,updated_at,deleted_at) VALUES('p1','P','folder','',0,?,?,NULL)`, now, now); err != nil {
+			return err
+		}
+		if _, err := db.Exec(`INSERT INTO tasks(id,project_id,title,description,status,priority,tags,subtasks,due_date,position,created_at,updated_at,completed_at,deleted_at) VALUES('t1','p1','T','','planned','medium','[]','[]','',0,?,?,NULL,NULL)`, now, now); err != nil {
+			return err
+		}
+		if _, err := db.Exec(`INSERT INTO attachments(id,task_id,name,storage_name,media_type,size,sha256,created_at) VALUES('a1','t1','img.png','img.png','image/png',?,?,?)`, len(pngBytes), hex.EncodeToString(pngHash[:]), now); err != nil {
+			return err
+		}
+		_, err := db.Exec(`INSERT INTO attachments(id,task_id,name,storage_name,media_type,size,sha256,created_at) VALUES('a2','t1','note.txt','note.txt','text/plain; charset=utf-8',?,?,?)`, len(txtBytes), hex.EncodeToString(txtHash[:]), now)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	archivePath := filepath.Join(t.TempDir(), "mixed.zip")
+	if err := New(s).Export(testCtx, archivePath); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.OpenReader(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	methods := make(map[string]uint16, len(zr.File))
+	for _, f := range zr.File {
+		methods[f.Name] = f.Method
+	}
+	if methods["attachments/img.png"] != zip.Store {
+		t.Fatalf("expected zip.Store for image/png, got %d", methods["attachments/img.png"])
+	}
+	if methods["attachments/note.txt"] != zip.Deflate {
+		t.Fatalf("expected zip.Deflate for text/plain, got %d", methods["attachments/note.txt"])
+	}
+	if methods["database.sqlite"] != zip.Deflate {
+		t.Fatalf("expected zip.Deflate for database.sqlite, got %d", methods["database.sqlite"])
+	}
+
+	target := testStore(t)
+	if _, err := New(target).Restore(testCtx, archivePath); err != nil {
+		t.Fatal(err)
+	}
+	gotPNG, err := os.ReadFile(filepath.Join(target.AttachmentsDir(), "img.png"))
+	if err != nil || !bytes.Equal(gotPNG, pngBytes) {
+		t.Fatalf("restored png mismatch: err=%v len=%d", err, len(gotPNG))
+	}
+	gotTXT, err := os.ReadFile(filepath.Join(target.AttachmentsDir(), "note.txt"))
+	if err != nil || !bytes.Equal(gotTXT, txtBytes) {
+		t.Fatalf("restored txt mismatch: err=%v len=%d", err, len(gotTXT))
+	}
+}
+
+// StatusAndManagedBackups returns the same status and newest-first managed backup list as separate Status and ListManagedBackups calls.
+func TestStatusAndManagedBackupsMatchesSeparateReads(t *testing.T) {
+	s := testStore(t)
+	seed(t, s, "one", "payload")
+	now := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	svc := New(s, Options{Now: func() time.Time { return now }})
+	if err := svc.SetPolicy(testCtx, Policy{Enabled: true, Interval: time.Hour, Keep: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RunDue(testCtx); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	if _, err := svc.RunDue(testCtx); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus, err := svc.Status(testCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantList, err := svc.ListManagedBackups(testCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotStatus, gotList, err := svc.StatusAndManagedBackups(testCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotStatus != wantStatus {
+		t.Fatalf("status mismatch: got %+v, want %+v", gotStatus, wantStatus)
+	}
+	if !reflect.DeepEqual(gotList, wantList) || len(gotList) != 2 || !gotList[0].CreatedAt.After(gotList[1].CreatedAt) {
+		t.Fatalf("managed list mismatch: got %+v, want %+v", gotList, wantList)
 	}
 }

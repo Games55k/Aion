@@ -62,7 +62,7 @@ func (s *Service) resolveEventTime(dateStr string) (time.Time, error) {
 }
 
 func parseTime(raw string) (time.Time, error) {
-	t, err := time.Parse(time.RFC3339Nano, raw)
+	t, err := model.ParseTimestamp(raw)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("parse timestamp %q: %w", raw, err)
 	}

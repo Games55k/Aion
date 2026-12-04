@@ -2,7 +2,7 @@ package frontend
 
 import (
 	"context"
-	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +38,28 @@ type cmdPaletteAnimState struct {
 	fade         float32
 	lastQuery    string
 	lastCount    int
+}
+
+type commandPaletteCacheKey struct {
+	query              string
+	projectsVer        uint64
+	focusTasksVer      uint64
+	paletteArchivedVer uint64
+	jobAppsVer         uint64
+	hiddenModulesVer   uint64
+	activeProjLen      int
+	archivedProjLen    int
+	focusTasksLen      int
+	archivedTasksLen   int
+	jobAppsLen         int
+	activeProjectID    string
+	navPage            NavPage
+}
+
+type commandPaletteCache struct {
+	valid bool
+	key   commandPaletteCacheKey
+	items []paletteItem
 }
 
 type paletteItem struct {
@@ -91,6 +113,7 @@ func (w *Workbench) reloadPaletteArchivedTasks(async bool) {
 				}
 			}
 			w.paletteArchivedTasks = archivedTasks
+			w.paletteArchivedVer++
 		}
 	})
 }
@@ -119,13 +142,32 @@ func (w *Workbench) CommandPaletteOpen() bool {
 }
 
 func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
+	cacheKey := commandPaletteCacheKey{
+		query:              rawQuery,
+		projectsVer:        w.projectsVer,
+		focusTasksVer:      w.focusTasksVer,
+		paletteArchivedVer: w.paletteArchivedVer,
+		jobAppsVer:         w.jobAppsVer,
+		hiddenModulesVer:   w.hiddenModulesVer,
+		activeProjLen:      len(w.activeProjects),
+		archivedProjLen:    len(w.archivedProjects),
+		focusTasksLen:      len(w.focusTasks),
+		archivedTasksLen:   len(w.paletteArchivedTasks),
+		jobAppsLen:         len(w.jobApps),
+		activeProjectID:    w.activeProjectID,
+		navPage:            w.navPage,
+	}
+	if w.paletteCache.valid && w.paletteCache.key == cacheKey {
+		return w.paletteCache.items
+	}
+
 	q := strings.ToLower(strings.TrimSpace(rawQuery))
 	match := func(fields ...string) bool {
 		if q == "" {
 			return true
 		}
 		for _, f := range fields {
-			if strings.Contains(strings.ToLower(f), q) {
+			if model.ContainsFold(f, q) {
 				return true
 			}
 		}
@@ -202,13 +244,13 @@ func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
 		added := 0
 		for _, proj := range w.activeProjects {
 			p := proj
-			if !match(p.Name, p.Description) {
+			if q != "" && !model.ContainsFold(p.Name, q) && !model.ContainsFold(p.Description, q) {
 				continue
 			}
 			sum := w.projectSummaries[p.ID]
 			badge := ""
 			if sum.Total > 0 {
-				badge = fmt.Sprintf("%d/%d", sum.Done, sum.Total)
+				badge = strconv.Itoa(sum.Done) + "/" + strconv.Itoa(sum.Total)
 			}
 			items = append(items, paletteItem{
 				Key:      "proj:" + p.ID,
@@ -228,9 +270,10 @@ func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
 			}
 		}
 		if q != "" {
+			archivedMatchesExtra := model.ContainsFold("归档 archived", q)
 			for _, proj := range w.archivedProjects {
 				p := proj
-				if !match(p.Name, p.Description, "归档 archived") {
+				if !archivedMatchesExtra && !model.ContainsFold(p.Name, q) && !model.ContainsFold(p.Description, q) {
 					continue
 				}
 				items = append(items, paletteItem{
@@ -260,15 +303,28 @@ func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
 			maxTasks = 10
 		}
 		added := 0
+		archivedMatchesExtra := q != "" && model.ContainsFold("已归档 archived", q)
 		appendTask := func(task model.Task, archived bool) {
 			projName := w.projectNames[task.ProjectID]
-			tagsStr := strings.Join(task.Tags, " ")
-			extra := ""
-			if archived {
-				extra = "已归档 archived"
-			}
-			if !match(task.Title, task.Description, tagsStr, projName, extra) {
-				return
+			if q != "" {
+				matched := (archived && archivedMatchesExtra) ||
+					model.ContainsFold(task.Title, q) ||
+					model.ContainsFold(task.Description, q) ||
+					model.ContainsFold(projName, q)
+				if !matched {
+					for _, tag := range task.Tags {
+						if model.ContainsFold(tag, q) {
+							matched = true
+							break
+						}
+					}
+					if !matched && len(task.Tags) > 1 && strings.ContainsRune(q, ' ') {
+						matched = model.ContainsFold(strings.Join(task.Tags, " "), q)
+					}
+				}
+				if !matched {
+					return
+				}
 			}
 			sub := projName
 			if archived {
@@ -329,7 +385,12 @@ func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
 			if q == "" && app.Lifecycle != model.JobLifecycleActive {
 				continue
 			}
-			if !match(app.CompanyName, app.PositionName, app.Channel, app.Notes, app.Stage.Label()) {
+			if q != "" &&
+				!model.ContainsFold(app.CompanyName, q) &&
+				!model.ContainsFold(app.PositionName, q) &&
+				!model.ContainsFold(app.Channel, q) &&
+				!model.ContainsFold(app.Notes, q) &&
+				!model.ContainsFold(app.Stage.Label(), q) {
 				continue
 			}
 			stageCol := tagProcessing
@@ -357,6 +418,11 @@ func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
 		}
 	}
 
+	w.paletteCache = commandPaletteCache{
+		valid: true,
+		key:   cacheKey,
+		items: items,
+	}
 	return items
 }
 
@@ -656,7 +722,7 @@ func (w *Workbench) renderCommandPaletteModal(c *ui.Context, tk *uiTokens) {
 			ui.Row(c).Padding(12, 20).Gap(16).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).
 				Background(tk.FillQuaternary).Children(func() {
 				ui.Text(c, "↑↓ 选择  ·  ↵ 执行  ·  Esc 关闭").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
-				ui.Text(c, fmt.Sprintf("%d 项", len(items))).FontSize(12).TextColor(tk.TextSecondary).SingleLine()
+				ui.Text(c, strconv.Itoa(len(items))+" 项").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
 			})
 		})
 	})

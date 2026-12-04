@@ -82,7 +82,8 @@ func SQLiteFileURL(path string) url.URL {
 }
 
 func openDB(path, mode string) (*sql.DB, error) {
-	if st, e := os.Lstat(path); e == nil && !st.Mode().IsRegular() {
+	st, statErr := os.Lstat(path)
+	if statErr == nil && !st.Mode().IsRegular() {
 		return nil, errors.New("unsafe database path")
 	}
 	u := SQLiteFileURL(path)
@@ -90,22 +91,23 @@ func openDB(path, mode string) (*sql.DB, error) {
 	q.Set("mode", mode)
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "temp_store(MEMORY)")
+	q.Add("_pragma", "cache_size(-8000)")
 	u.RawQuery = q.Encode()
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if err = db.Ping(); err == nil {
-		_, err = db.Exec("PRAGMA journal_mode=DELETE")
-	}
-	if err != nil {
+	if _, err = db.Exec("PRAGMA journal_mode=DELETE"); err != nil {
 		db.Close()
 		return nil, err
 	}
-	if err = os.Chmod(path, 0600); err != nil {
-		db.Close()
-		return nil, err
+	if statErr != nil || st.Mode().Perm() != 0600 {
+		if err = os.Chmod(path, 0600); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
 	return db, nil
 }

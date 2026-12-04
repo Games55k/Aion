@@ -55,6 +55,7 @@ func (w *Workbench) reloadJobApplications(async bool) {
 				return
 			}
 			w.jobApps = apps
+			w.jobAppsVer++
 			w.jobStats = jobapplications.ComputeStats(apps)
 			w.rebuildJobDerived()
 		}
@@ -130,6 +131,7 @@ func (w *Workbench) upsertJobInCache(app model.JobApplication) {
 	} else {
 		w.jobApps = append(w.jobApps, app)
 	}
+	w.jobAppsVer++
 	w.jobStats = jobapplications.ComputeStats(w.jobApps)
 	w.rebuildJobDerived()
 }
@@ -140,6 +142,7 @@ func (w *Workbench) removeJobFromCache(appID string) {
 	if idx >= 0 {
 		w.jobApps = slices.Delete(w.jobApps, idx, idx+1)
 	}
+	w.jobAppsVer++
 	w.jobStats = jobapplications.ComputeStats(w.jobApps)
 	w.rebuildJobDerived()
 }

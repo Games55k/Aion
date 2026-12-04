@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	stdDraw "image/draw"
 	"io"
 	"path/filepath"
 	"slices"
@@ -84,6 +85,9 @@ func (w *Workbench) AttachmentBitmap(att model.Attachment) *ui.Bitmap {
 }
 
 func (w *Workbench) touchBitmap(id string) {
+	if n := len(w.bitmapOrder); n > 0 && w.bitmapOrder[n-1] == id {
+		return
+	}
 	w.bitmapOrder = slices.DeleteFunc(w.bitmapOrder, func(existing string) bool { return existing == id })
 	w.bitmapOrder = append(w.bitmapOrder, id)
 }
@@ -178,11 +182,17 @@ func decodeAttachmentPreview(r io.ReadSeeker) (image.Image, error) {
 	}
 	bounds := img.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()
+	var preview *image.RGBA
 	if largest := max(w, h); largest > maxPreviewSide {
 		w, h = max(1, w*maxPreviewSide/largest), max(1, h*maxPreviewSide/largest)
+		preview = image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.ApproxBiLinear.Scale(preview, preview.Bounds(), img, bounds, draw.Src, nil)
+	} else if rgba, ok := img.(*image.RGBA); ok && bounds.Min == (image.Point{}) {
+		preview = rgba
+	} else {
+		preview = image.NewRGBA(image.Rect(0, 0, w, h))
+		stdDraw.Draw(preview, preview.Bounds(), img, bounds.Min, stdDraw.Src)
 	}
-	preview := image.NewRGBA(image.Rect(0, 0, w, h))
-	draw.ApproxBiLinear.Scale(preview, preview.Bounds(), img, bounds, draw.Src, nil)
 	if orientation > 1 {
 		return orientedPreview{preview, orientation}, nil
 	}

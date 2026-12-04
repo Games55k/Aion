@@ -1,8 +1,8 @@
 package frontend
 
 import (
-	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"aion/backend/model"
@@ -22,6 +22,56 @@ type taskCardMatch struct {
 	TaskID    string
 }
 
+type boardCardStrings struct {
+	cardLabel     string
+	priorityLabel string
+	dueTrimmed    string
+	subtaskText   string
+	tagKeys       []string
+	tagLabels     []string
+	transition    ui.ElementTransition
+}
+
+func (w *Workbench) rebuildBoardCardDisplay() {
+	if len(w.boardTasks) == 0 {
+		w.boardCardDisplay = nil
+		return
+	}
+	cache := make(map[string]boardCardStrings, len(w.boardTasks))
+	for _, t := range w.boardTasks {
+		entry := boardCardStrings{
+			cardLabel:     "任务卡片 " + t.Title,
+			priorityLabel: "切换优先级 " + t.Title,
+			dueTrimmed:    strings.TrimSpace(t.DueDate),
+			transition:    boardCardTransition(t.ProjectID, t.ID),
+		}
+		if len(t.Subtasks) > 0 {
+			doneCount := 0
+			for _, st := range t.Subtasks {
+				if st.Done {
+					doneCount++
+				}
+			}
+			entry.subtaskText = strconv.Itoa(doneCount) + "/" + strconv.Itoa(len(t.Subtasks))
+		}
+		if len(t.Tags) > 0 {
+			entry.tagKeys = make([]string, len(t.Tags))
+			entry.tagLabels = make([]string, len(t.Tags))
+			for i, tag := range t.Tags {
+				entry.tagKeys[i] = "tag-" + tag
+				entry.tagLabels[i] = "#" + tag
+			}
+		}
+		cache[t.ID] = entry
+	}
+	w.boardCardDisplay = cache
+}
+
+var (
+	boardCardEnterMotion = ui.Motion{Scale: 0.96, Y: 8}
+	boardCardExitMotion  = ui.Motion{Scale: 0.96}
+)
+
 func boardCardTransition(projectID, taskID string) ui.ElementTransition {
 	return ui.ElementTransition{
 		Duration:     boardCardMoveDuration,
@@ -29,8 +79,8 @@ func boardCardTransition(projectID, taskID string) ui.ElementTransition {
 		ExitDuration: boardCardExitDuration,
 		ExitEase:     exitEase,
 		Position:     true,
-		Enter:        &ui.Motion{Scale: 0.96, Y: 8},
-		Exit:         &ui.Motion{Scale: 0.96},
+		Enter:        &boardCardEnterMotion,
+		Exit:         &boardCardExitMotion,
 		Match:        taskCardMatch{ProjectID: projectID, TaskID: taskID},
 		Fly:          true,
 	}
@@ -140,7 +190,7 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 
 						// Fixed-footprint trailing slot: swaps count with edit icon on hover with 0px width shift.
 						ui.Box(c).MinWidth(28).Height(28).Center().Shrink(0).Children(func() {
-							cnt := ui.Text(c, fmt.Sprintf("%d/%d", sum.Done, sum.Total)).
+							cnt := ui.Text(c, strconv.Itoa(sum.Done)+"/"+strconv.Itoa(sum.Total)).
 								Font("monospace").FontSize(13).TextColor(tk.TextSecondary).SingleLine()
 							if hovered {
 								cnt.Opacity(0)
@@ -173,7 +223,7 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 						archBtn.Background(tk.FillTertiary).TextColor(tk.Text)
 					}
 					archBtn.Children(func() {
-						ui.Text(c, fmt.Sprintf("已归档 (%d)", len(w.archivedProjects))).FontSize(14).SingleLine()
+						ui.Text(c, "已归档 ("+strconv.Itoa(len(w.archivedProjects))+")").FontSize(14).SingleLine()
 					})
 					if archBtn.Clicked() {
 						w.NavigateTo(NavArchivedProjects)
@@ -296,7 +346,7 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 }
 
 func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColumnSpec) {
-	tasks := w.TasksInColumn(col.Status)
+	tasks := w.tasksInColumn(col.Status)
 
 	colBox := ui.Column(c).Grow(1).Basis(0).MinWidth(200).AlignSelf(ui.Stretch).
 		Radius(24).Background(tk.FillTertiary).Padding(16, 12, 16, 12).
@@ -315,7 +365,7 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 			AlignSelf(ui.Stretch).Children(func() {
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, col.Title).FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
-				ui.Text(c, fmt.Sprint(len(tasks))).Font("monospace").FontSize(14).FontWeight(500).TextColor(tk.TextSecondary).SingleLine()
+				ui.Text(c, strconv.Itoa(len(tasks))).Font("monospace").FontSize(14).FontWeight(500).TextColor(tk.TextSecondary).SingleLine()
 			})
 
 			if uiActionIcon(c, iconPlus(), actionIconProps{
@@ -399,12 +449,33 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 
 func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, indexInCol, colCount int) ui.Element {
 	selected := w.selectedTaskID == t.ID
+	disp, hasDisp := w.boardCardDisplay[t.ID]
+	cardLabel := disp.cardLabel
+	prioLabel := disp.priorityLabel
+	dueTrimmed := disp.dueTrimmed
+	subtaskText := disp.subtaskText
+	trans := disp.transition
+	if !hasDisp {
+		cardLabel = "任务卡片 " + t.Title
+		prioLabel = "切换优先级 " + t.Title
+		dueTrimmed = strings.TrimSpace(t.DueDate)
+		trans = boardCardTransition(t.ProjectID, t.ID)
+		if len(t.Subtasks) > 0 {
+			doneCount := 0
+			for _, st := range t.Subtasks {
+				if st.Done {
+					doneCount++
+				}
+			}
+			subtaskText = strconv.Itoa(doneCount) + "/" + strconv.Itoa(len(t.Subtasks))
+		}
+	}
 
 	card := ui.Column(c).Padding(20).Gap(12).Radius(16).
 		Background(tk.BgElevated).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer).
-		Label("任务卡片 " + t.Title).
+		Label(cardLabel).
 		Drag(DragTaskPayload{TaskID: t.ID, FromStatus: t.Status}).
-		Transition(boardCardTransition(t.ProjectID, t.ID))
+		Transition(trans)
 
 	if selected {
 		card.InsetShadow(0, 0, 0, 2, tk.Primary)
@@ -424,19 +495,21 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 		w.taskDetailRestoreFocusID = ""
 	}
 
-	// Context menu for right-click / keyboard menu key
+	// Context menu for right-click / keyboard menu key (items allocated lazily only when open)
 	menuChoice := uiContextMenu(c, card, dropdownMenuProps{
-		Items: []menuItem{
-			{Key: "open", Label: "打开任务详情", Icon: iconSquarePen()},
-			{Divider: true},
-			{Key: "move:planned", Label: "移至 计划", Icon: iconCircleDashed(), Disabled: t.Status == model.Planned},
-			{Key: "move:in_progress", Label: "移至 进行中", Icon: iconTimer(), Disabled: t.Status == model.InProgress},
-			{Key: "move:done", Label: "移至 已完成", Icon: iconCircleCheck(), Disabled: t.Status == model.Done},
-			{Divider: true},
-			{Key: "step:up", Label: "在列内上移", Icon: iconArrowUp(), Disabled: indexInCol <= 0},
-			{Key: "step:down", Label: "在列内下移", Icon: iconArrowDown(), Disabled: indexInCol >= colCount-1},
-			{Divider: true},
-			{Key: "delete", Label: "移入回收站", Icon: iconTrash2(), Danger: true},
+		ItemsFunc: func() []menuItem {
+			return []menuItem{
+				{Key: "open", Label: "打开任务详情", Icon: iconSquarePen()},
+				{Divider: true},
+				{Key: "move:planned", Label: "移至 计划", Icon: iconCircleDashed(), Disabled: t.Status == model.Planned},
+				{Key: "move:in_progress", Label: "移至 进行中", Icon: iconTimer(), Disabled: t.Status == model.InProgress},
+				{Key: "move:done", Label: "移至 已完成", Icon: iconCircleCheck(), Disabled: t.Status == model.Done},
+				{Divider: true},
+				{Key: "step:up", Label: "在列内上移", Icon: iconArrowUp(), Disabled: indexInCol <= 0},
+				{Key: "step:down", Label: "在列内下移", Icon: iconArrowDown(), Disabled: indexInCol >= colCount-1},
+				{Divider: true},
+				{Key: "delete", Label: "移入回收站", Icon: iconTrash2(), Danger: true},
+			}
 		},
 	})
 	switch menuChoice {
@@ -476,7 +549,7 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 			}, func(trig ui.Element) {
 				trig.Height(24).PaddingX(8).Gap(4).Radius(8).AlignItems(ui.Center).
 					Background(pBg).TextColor(pFg).FontSize(13).FontWeight(500).
-					Cursor(ui.CursorPointer).Label("切换优先级 " + t.Title)
+					Cursor(ui.CursorPointer).Label(prioLabel)
 				if trig.Hovered() || *prioOpen {
 					trig.Border(1, pHoverBorder)
 				} else {
@@ -495,8 +568,14 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 				w.SetTaskPriority(t.ID, model.Priority(prioChoice))
 			}
 
-			for _, tag := range t.Tags {
-				uiTag(c.Key("tag-"+tag), "#"+tag, tagProps{
+			for i, tag := range t.Tags {
+				tagKey, tagLabel := "", ""
+				if i < len(disp.tagKeys) {
+					tagKey, tagLabel = disp.tagKeys[i], disp.tagLabels[i]
+				} else {
+					tagKey, tagLabel = "tag-"+tag, "#"+tag
+				}
+				uiTag(c.Key(tagKey), tagLabel, tagProps{
 					Size:    sizeSmall,
 					Variant: tagOutlined,
 				})
@@ -504,7 +583,7 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 		})
 
 		// Metadata Summary Row: DueDate, Subtask Progress, Attachment Count
-		hasDue := strings.TrimSpace(t.DueDate) != ""
+		hasDue := dueTrimmed != ""
 		hasSubtasks := len(t.Subtasks) > 0
 		atts := w.taskAttachments[t.ID]
 		hasAttachments := len(atts) > 0
@@ -515,26 +594,20 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 				if hasDue {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, iconCalendar()).FontSize(12).TextColor(tk.TextTertiary)
-						ui.Text(c, strings.TrimSpace(t.DueDate)).FontSize(11).FontFeatures("tnum").TextColor(tk.TextSecondary).SingleLine()
+						ui.Text(c, dueTrimmed).FontSize(11).FontFeatures("tnum").TextColor(tk.TextSecondary).SingleLine()
 					})
 				}
 				if hasSubtasks {
-					doneCount := 0
-					for _, st := range t.Subtasks {
-						if st.Done {
-							doneCount++
-						}
-					}
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, iconSquareCheckBig()).FontSize(12).TextColor(tk.TextTertiary)
-						ui.Text(c, fmt.Sprintf("%d/%d", doneCount, len(t.Subtasks))).
+						ui.Text(c, subtaskText).
 							FontSize(11).FontFeatures("tnum").TextColor(tk.TextSecondary).SingleLine()
 					})
 				}
 				if hasAttachments {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, iconPaperclip()).FontSize(12).TextColor(tk.TextTertiary)
-						ui.Text(c, fmt.Sprint(len(atts))).
+						ui.Text(c, strconv.Itoa(len(atts))).
 							FontSize(11).FontFeatures("tnum").TextColor(tk.TextSecondary).SingleLine()
 					})
 				}
@@ -737,7 +810,22 @@ func priorityPillSpec(tk *uiTokens, p model.Priority) (label string, fg, bg, hov
 	}
 }
 
+var priorityMenuItemsCache = map[model.Priority][]menuItem{
+	model.Urgent:     buildPriorityQuickMenuItems(model.Urgent),
+	model.High:       buildPriorityQuickMenuItems(model.High),
+	model.Medium:     buildPriorityQuickMenuItems(model.Medium),
+	model.Low:        buildPriorityQuickMenuItems(model.Low),
+	model.NoPriority: buildPriorityQuickMenuItems(model.NoPriority),
+}
+
 func priorityQuickMenuItems(current model.Priority) []menuItem {
+	if items, ok := priorityMenuItemsCache[current]; ok {
+		return items
+	}
+	return buildPriorityQuickMenuItems(current)
+}
+
+func buildPriorityQuickMenuItems(current model.Priority) []menuItem {
 	extraFor := func(p model.Priority) string {
 		if current == p {
 			return "✓"

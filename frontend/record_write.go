@@ -85,6 +85,7 @@ func (w *Workbench) removeProjectFromCache(id string) {
 	w.activeProjects = slices.DeleteFunc(slices.Clone(w.activeProjects), sameProject)
 	w.archivedProjects = slices.DeleteFunc(slices.Clone(w.archivedProjects), sameProject)
 	w.loadVersions["projects"]++
+	w.projectsVer++
 }
 
 func (w *Workbench) upsertProjectInCache(p model.Project) {

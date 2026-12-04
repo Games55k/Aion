@@ -124,12 +124,11 @@ type UpdateEventNoteInput struct {
 	Note          string
 }
 
-// Matches reports whether app satisfies all filter conditions in f.
-func (f Filter) Matches(app model.JobApplication) bool {
+func matchesNormalizedFilter(app model.JobApplication, view JobView, lowerQuery string, stage model.JobStage, outcome model.JobOutcome, appliedDate string) bool {
 	if app.DeletedAt != nil {
 		return false
 	}
-	switch f.View {
+	switch view {
 	case ViewActive:
 		if app.Lifecycle != model.JobLifecycleActive {
 			return false
@@ -143,30 +142,33 @@ func (f Filter) Matches(app model.JobApplication) bool {
 			return false
 		}
 	}
-	if q := strings.ToLower(strings.TrimSpace(f.Query)); q != "" {
-		companyMatch := strings.Contains(strings.ToLower(app.CompanyName), q)
-		positionMatch := strings.Contains(strings.ToLower(app.PositionName), q)
-		if !companyMatch && !positionMatch {
-			return false
-		}
-	}
-	if f.Stage != "" && app.Stage != f.Stage {
+	if lowerQuery != "" && !model.ContainsFold(app.CompanyName, lowerQuery) && !model.ContainsFold(app.PositionName, lowerQuery) {
 		return false
 	}
-	if f.Outcome != "" && app.Outcome != f.Outcome {
+	if stage != "" && app.Stage != stage {
 		return false
 	}
-	if d := strings.TrimSpace(f.AppliedDate); d != "" && app.AppliedDate != d {
+	if outcome != "" && app.Outcome != outcome {
+		return false
+	}
+	if appliedDate != "" && app.AppliedDate != appliedDate {
 		return false
 	}
 	return true
 }
 
+// Matches reports whether app satisfies all filter conditions in f.
+func (f Filter) Matches(app model.JobApplication) bool {
+	return matchesNormalizedFilter(app, f.View, strings.ToLower(strings.TrimSpace(f.Query)), f.Stage, f.Outcome, strings.TrimSpace(f.AppliedDate))
+}
+
 // FilterApplications filters apps in memory using f and returns a sorted slice.
 func FilterApplications(apps []model.JobApplication, f Filter, sortBy JobSort) []model.JobApplication {
+	lowerQuery := strings.ToLower(strings.TrimSpace(f.Query))
+	appliedDate := strings.TrimSpace(f.AppliedDate)
 	out := make([]model.JobApplication, 0, len(apps))
 	for _, app := range apps {
-		if f.Matches(app) {
+		if matchesNormalizedFilter(app, f.View, lowerQuery, f.Stage, f.Outcome, appliedDate) {
 			out = append(out, app)
 		}
 	}

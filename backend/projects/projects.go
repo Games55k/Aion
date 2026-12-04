@@ -29,6 +29,70 @@ func (s *Service) CreateProject(ctx context.Context, in ProjectInput) (model.Pro
 	return p, nil
 }
 
+// ListProjectsWithCounts loads all visible projects and their per-status live task counts
+// in a single consistent SQLite read snapshot.
+func (s *Service) ListProjectsWithCounts(ctx context.Context, filter ProjectFilter) ([]model.Project, map[string]map[model.Status]int, error) {
+	result := make([]model.Project, 0)
+	counts := make(map[string]map[model.Status]int)
+	err := s.store.Read(ctx, func(tx *sql.Tx) error {
+		query := `SELECT ` + projectColumns + ` FROM projects WHERE deleted_at IS NULL`
+		var args []any
+		if filter.Archived != nil {
+			query += ` AND archived=?`
+			args = append(args, *filter.Archived)
+		}
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			p, err := scanProject(rows)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			result = append(result, p)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		cRows, err := tx.QueryContext(ctx, `SELECT t.project_id,t.status,COUNT(*) FROM tasks t
+			JOIN projects p ON p.id=t.project_id
+			WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL GROUP BY t.project_id,t.status`)
+		if err != nil {
+			return err
+		}
+		defer cRows.Close()
+		for cRows.Next() {
+			var projectID string
+			var status model.Status
+			var n int
+			if err := cRows.Scan(&projectID, &status, &n); err != nil {
+				return err
+			}
+			if counts[projectID] == nil {
+				counts[projectID] = make(map[model.Status]int, 3)
+			}
+			counts[projectID][status] = n
+		}
+		return cRows.Err()
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].CreatedAt.Equal(result[j].CreatedAt) {
+			return result[i].ID < result[j].ID
+		}
+		return result[i].CreatedAt.Before(result[j].CreatedAt)
+	})
+	return result, counts, nil
+}
+
 func (s *Service) ListProjects(ctx context.Context, filter ProjectFilter) ([]model.Project, error) {
 	result := make([]model.Project, 0)
 	err := s.store.Read(ctx, func(tx *sql.Tx) error {
