@@ -25,6 +25,11 @@ const (
 
 func (s Status) Valid() bool { return s == Planned || s == InProgress || s == Done }
 
+// AllStatuses returns all Kanban task statuses in board column order.
+func AllStatuses() []Status {
+	return []Status{Planned, InProgress, Done}
+}
+
 type Priority string
 
 const (
@@ -37,6 +42,11 @@ const (
 
 func (p Priority) Valid() bool {
 	return p == NoPriority || p == Low || p == Medium || p == High || p == Urgent
+}
+
+// AllPriorities returns all task priorities from lowest to highest.
+func AllPriorities() []Priority {
+	return []Priority{NoPriority, Low, Medium, High, Urgent}
 }
 
 type Project struct {

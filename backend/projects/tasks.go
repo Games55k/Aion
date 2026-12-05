@@ -10,6 +10,29 @@ import (
 	"aion/backend/model"
 )
 
+func insertTask(ctx context.Context, tx *sql.Tx, t model.Task) error {
+	tagsList := t.Tags
+	if tagsList == nil {
+		tagsList = []string{}
+	}
+	subtasksList := t.Subtasks
+	if subtasksList == nil {
+		subtasksList = []model.Subtask{}
+	}
+	tags, err := json.Marshal(tagsList)
+	if err != nil {
+		return err
+	}
+	subtasks, err := json.Marshal(subtasksList)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)`,
+		t.ID, t.ProjectID, t.Title, t.Description, t.Status, t.Priority, string(tags), string(subtasks), t.DueDate,
+		t.Position, t.CreatedAt.UTC().Format(time.RFC3339Nano), t.UpdatedAt.UTC().Format(time.RFC3339Nano), optionalTime(t.CompletedAt))
+	return err
+}
+
 func (s *Service) CreateTask(ctx context.Context, projectID string, in TaskInput) (model.Task, error) {
 	in, err := normalizeTask(in, true)
 	if err != nil {
@@ -25,25 +48,13 @@ func (s *Service) CreateTask(ctx context.Context, projectID string, in TaskInput
 			return err
 		}
 		now := s.nowUTC()
-		nowStr := now.Format(time.RFC3339Nano)
 		t = model.Task{ID: model.NewID(), ProjectID: projectID, Title: in.Title, Description: in.Description,
 			Status: in.Status, Priority: in.Priority, Tags: in.Tags, Subtasks: in.Subtasks, DueDate: in.DueDate,
 			Position: pos, CreatedAt: now, UpdatedAt: now}
 		if t.Status == model.Done {
 			t.CompletedAt = &now
 		}
-		tags, err := json.Marshal(t.Tags)
-		if err != nil {
-			return err
-		}
-		subtasks, err := json.Marshal(t.Subtasks)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO tasks (`+taskColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)`,
-			t.ID, projectID, t.Title, t.Description, t.Status, t.Priority, string(tags), string(subtasks), t.DueDate,
-			t.Position, nowStr, nowStr, optionalTime(t.CompletedAt))
-		return err
+		return insertTask(ctx, tx, t)
 	})
 	if err != nil {
 		return model.Task{}, err

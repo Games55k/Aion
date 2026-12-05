@@ -653,3 +653,31 @@ func TestMarkdownLocalLinksValid(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Frontend code and tests must access Workbench.restoring only through IsRestoring/setRestoring so mutex discipline cannot be bypassed.
+func TestWorkbenchRestoringGuardedByMutex(t *testing.T) {
+	root := repoRoot(t)
+	allFiles := append(walkGoFiles(t, root, false), walkGoFiles(t, root, true)...)
+	for _, pf := range allFiles {
+		if pf.pkg != "frontend" {
+			continue
+		}
+		for _, decl := range pf.file.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			if fd.Name.Name == "IsRestoring" || fd.Name.Name == "setRestoring" {
+				continue
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				sel, ok := n.(*ast.SelectorExpr)
+				if ok && sel.Sel.Name == "restoring" {
+					pos := pf.fset.Position(sel.Pos())
+					t.Errorf("%s:%d: direct access to .restoring outside IsRestoring/setRestoring bypasses w.mu", pf.rel, pos.Line)
+				}
+				return true
+			})
+		}
+	}
+}

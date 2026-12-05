@@ -459,14 +459,22 @@ func TestMCPToolSafetyAllowlistAndSchemaSync(t *testing.T) {
 		seen[tool.Name] = true
 	}
 
-	for _, s := range taskStatuses {
-		if !model.Status(s).Valid() {
-			t.Fatalf("MCP task status enum %q is not valid in model.Status", s)
+	wantStatuses := model.AllStatuses()
+	if len(taskStatuses) != len(wantStatuses) {
+		t.Fatalf("MCP taskStatuses count = %d, want %d", len(taskStatuses), len(wantStatuses))
+	}
+	for i, s := range wantStatuses {
+		if taskStatuses[i] != string(s) {
+			t.Fatalf("MCP taskStatuses[%d] = %q, want %q", i, taskStatuses[i], s)
 		}
 	}
-	for _, p := range taskPriority {
-		if !model.Priority(p).Valid() {
-			t.Fatalf("MCP task priority enum %q is not valid in model.Priority", p)
+	wantPriorities := model.AllPriorities()
+	if len(taskPriority) != len(wantPriorities) {
+		t.Fatalf("MCP taskPriority count = %d, want %d", len(taskPriority), len(wantPriorities))
+	}
+	for i, p := range wantPriorities {
+		if taskPriority[i] != string(p) {
+			t.Fatalf("MCP taskPriority[%d] = %q, want %q", i, taskPriority[i], p)
 		}
 	}
 	wantStages := model.AllJobStages()
