@@ -2,31 +2,6 @@
 
 本目录存放 Aion 官网静态页面与 Cloudflare Workers / Pages 路由（中英双语、零前端构建依赖）。
 
-## 目录结构
-
-```text
-website/
-├── wrangler.jsonc              # Cloudflare Workers (Static Assets) 配置（项目名 aion）
-├── worker.js                   # Cloudflare Worker 入口（处理 /api/latest 与 /download/*）
-├── public/                     # 静态资源输出目录
-│   ├── index.html              # 主页面（支持中文 / EN 切换与深浅外观）
-│   ├── init.js                 # 首屏渲染前读取主题与语言偏好
-│   ├── styles.css              # 页面样式与响应式布局
-│   ├── app.js                  # 平台识别、中英切换、视图预览与最新版本绑定
-│   ├── _headers                # 安全响应头与静态资源缓存规则
-│   ├── _redirects              # /github、/releases、/changelog、/issues 快捷跳转
-│   ├── robots.txt              # 搜索引擎索引规则
-│   ├── sitemap.xml             # aion.sleepwf.dev 站点地图
-│   └── assets/                 # 品牌图标、Reicon 图标与 Aion 无头渲染预览截图
-├── functions/                  # 同构处理函数（兼作 Cloudflare Pages Functions）
-│   ├── api/latest.js           # GET /api/latest：缓存并返回最新 GitHub Release 元数据
-│   └── download/[platform].js  # GET /download/macos & /download/windows：302 跳转最新安装包
-├── lib/
-│   └── release.js              # GitHub Releases 查询、边缘缓存与可信域名校验
-└── test/
-    └── release.test.mjs        # Node 内置测试（node --test）
-```
-
 ## 部署到 Cloudflare Workers（推荐）
 
 1. 在 Cloudflare 控制台创建名为 `aion` 的 Worker 并连接 `Games55k/Aion` 仓库。
