@@ -45,14 +45,15 @@
 
 ## 本地 MCP 接入与实时联动
 
-- 可通过 `Aion mcp [-data-dir <路径>]` 启动标准 stdio MCP Server，供 Antigravity、Codex 等本地 AI 客户端直接读写项目、任务（含跨项目搜索 `search_tasks` 与受管附件导入 `attach_file_to_task`）、求职投递（含阶段流转、备注与历史补录）及回收站恢复；**不开放**彻底删除、清空回收站、备份恢复与系统设置写入。
+- 可通过 `Aion mcp [-data-dir <路径>]` 启动标准 stdio MCP Server，供 Antigravity、Codex、Claude Code 等本地 AI 客户端直接读写项目、任务（含跨项目搜索 `search_tasks` 与受管附件导入 `attach_file_to_task`）、求职投递（含阶段流转、备注与历史补录）及回收站恢复；**不开放**彻底删除、清空回收站、备份恢复与系统设置写入。
 - 同一套本地 IPC/降级路由同时驱动轻量 CLI（`Aion summary`、`Aion project`、`Aion task`、`Aion job`、`Aion trash`，均支持 `-data-dir` 与 `-json`），仓库中的 [aion-workbench Skill](../skills/aion-workbench/SKILL.md) 约定了每日聚焦复盘、JD 建单与面试时间线维护流程。
 - 所有 `update_*` 工具采用局部更新语义：未传入的字段保留原值，显式空字符串或空数组清空相应字段（必填项仍须有效）。读取、合并与保存处于同一数据库事务，并发客户端修改不同字段时不会互相回滚。
 - `aion mcp` 空闲时不持有 `.aion.lock` 或 SQLite 连接，可随时与桌面端并存或同时挂载多个客户端：桌面端运行时经由本地 IPC Socket（`aion.sock`）复用主进程并在写成功后实时刷新界面；桌面端未运行时按单次调用短打开本地数据库并立即释放锁。
 - 外部写入触发实时刷新时严格遵守草稿保护：若当前任务或投递详情弹窗中存在未保存草稿或正在后台保存，外部变更不会覆盖正在编辑的表单内容，也不静默关闭未保存草稿；无脏草稿时详情视图随外部变更静默同步。投递详情或时间线的旧刷新结果，即使晚于后续本地保存完成才返回，也不会回滚已保存的表单、阶段或时间线。
 - 退出时关闭 IPC 客户端连接并取消处理；MCP 收到退出信号时关闭标准输入以中断空闲读取，不必等待客户端断开或读取超时。
-- 设置页（`⌘,`）中的「本地接入」区展示本机实时联动状态（与「今天」页同步状态共用实时 `MCPCapability()`），并提供一键复制 **Antigravity（JSON）**、**Codex（`codex mcp add`）** 与 **CLI 安装**命令。MCP 配置包含当前可执行路径及后台已解析的绝对数据目录，默认目录和相对 `-data-dir` 均保持连接当前实例。
-- macOS 的 CLI 安装命令在 `~/.local/bin/aion` 创建软链；Windows 的安装命令在 PowerShell 执行，将当前 `Aion.exe` 所在目录加入用户及当前终端的 PATH，无需管理员权限。Windows 的 Codex 注册命令也在 PowerShell 执行。CLI 安装只提供命令入口，普通 CLI 仍使用默认数据目录，访问其他目录时显式传入 `-data-dir`。
+- 设置页（`⌘,`）中的「本地接入」区展示本机实时联动状态（与「今天」页同步状态共用实时 `MCPCapability()`），并以紧凑列表后台检测 **Antigravity**（`~/.gemini/config/mcp_config.json`，兼容尚未迁移的 `~/.gemini/antigravity/mcp_config.json`）、**Codex**（`$CODEX_HOME/config.toml` 或 `~/.codex/config.toml`）、**Claude Code**（`$CLAUDE_CONFIG_DIR/.claude.json` 或 `~/.claude.json`）与 **本地 CLI** 的当前接入状态（`已接入/已安装`、`需更新`、`未配置/未安装`、`配置异常`，支持点击刷新重新检测）。各目标支持一键导入/更新并保留旁侧复制按钮（与顶部启动命令「复制命令」及数据目录「复制路径」一样提供 2 秒勾选态与内联反馈）。
+- 一键导入在后台通过宿主能力执行，不持有 SQLite `Store` 锁，并防重复提交与旧探测回滚；合并写入仅更新 `aion` 配置项，保留无关配置、Codex 注释与原文件权限（新建默认 `0600`），写入前自检并通过同目录临时文件原子替换；遇到符号链接、目录、超过 4 MiB、语法损坏或冲突的内联 TOML 定义时直接报错，不覆盖原文件。MCP 配置包含当前可执行路径及后台已解析的绝对数据目录，默认目录和相对 `-data-dir` 均保持连接当前实例。
+- macOS 的本地 CLI 一键安装原子创建或更新 `~/.local/bin/aion` 软链（拒绝覆盖非软链文件），旁侧提供对应软链命令复制；Windows 的一键安装将当前 `Aion.exe` 所在目录写入当前用户注册表 `HKCU\Environment\Path` 并广播环境变更通知（无需管理员权限），旁侧提供 PowerShell 安装命令及 Codex / Claude Code 注册命令复制。CLI 安装只提供命令入口，普通 CLI 仍使用默认数据目录，访问其他目录时显式传入 `-data-dir`。
 - IPC 请求保留 8 MiB 上限；查询响应按完整 JSON 解码，不以请求上限截断合法的大型列表。在线与离线查询返回相同数据，连接仍受超时约束；在线响应损坏或不完整时直接报错。
 
 ## 顶部导航、聚焦总览、看板筛选与全局快捷键

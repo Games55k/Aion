@@ -80,12 +80,10 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 						ui.Text(c, dataDir).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).Grow(1).SingleLine()
 
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-							if uiButton(c, "复制路径", buttonProps{
+							uiCopyTextButton(c.Key("settings-copy-datadir"), "复制路径", "已复制", dataDir, buttonProps{
 								Variant: buttonText,
 								Size:    sizeSmall,
-							}).Clicked() {
-								c.Services().WriteClipboard(dataDir)
-							}
+							})
 							if uiButton(c, "在 Finder 中打开", buttonProps{
 								Variant: buttonText,
 								Size:    sizeSmall,
@@ -409,48 +407,103 @@ func (w *Workbench) renderSettingsModulesCard(c *ui.Context, tk *uiTokens) {
 
 func (w *Workbench) renderSettingsMCPCard(c *ui.Context, tk *uiTokens) {
 	info := w.MCPCapability()
-	cmd, args := mcpCommandAndArgs(info)
-	cmdPreview := shellQuote(cmd)
-	for _, a := range args {
-		cmdPreview += " " + shellQuote(a)
-	}
+	cmdPreview := FormatMCPLaunchCommand(info)
 
 	ui.Column(c.Key("settings-card-mcp")).Gap(16).AlignSelf(ui.Stretch).
 		Transition(listShiftTransition(c.Preferences().ReduceMotion)).Children(func() {
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
 			ui.Text(c, "本地接入").FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
-			if info.Ready {
-				ui.Text(c, "aion.sock").Font("monospace").FontSize(14).FontWeight(500).TextColor(tk.Primary).SingleLine()
-			} else if info.LastError != "" {
-				ui.Text(c, "离线模式").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
-			}
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if info.Ready {
+					ui.Text(c, "aion.sock").Font("monospace").FontSize(14).FontWeight(500).TextColor(tk.Primary).SingleLine()
+				} else if info.LastError != "" {
+					ui.Text(c, "离线模式").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
+				}
+				if w.host.ProbeLocalIntegrations != nil {
+					if uiActionIcon(c.Key("settings-mcp-refresh"), iconRotateCw(), actionIconProps{
+						Title:    "重新检测接入状态",
+						Disabled: w.integrationProbing,
+					}).Clicked() {
+						w.RefreshLocalIntegrations()
+					}
+				}
+			})
 		})
 
 		ui.Row(c).Padding(12, 16).Gap(12).Radius(16).Background(tk.FillTertiary).
-			AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
+			AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Children(func() {
 			ui.Text(c, cmdPreview).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).Grow(1).SingleLine()
+			ui.Row(c).Shrink(0).Children(func() {
+				if uiCopyTextButton(c.Key("settings-copy-mcp-cmd"), "复制命令", "已复制", cmdPreview, buttonProps{
+					Variant: buttonText,
+					Size:    sizeSmall,
+				}) {
+					w.setIntegrationCopyFeedback("已复制 MCP 启动命令", cmdPreview)
+				}
+			})
 		})
 
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Wrap().Children(func() {
-			if uiButton(c, "复制 Antigravity 配置", buttonProps{
-				Variant: buttonDefault,
-				Size:    sizeSmall,
-			}).Clicked() {
-				c.Services().WriteClipboard(FormatMCPJSONConfig(info))
-			}
-			if uiButton(c, "复制 Codex 命令", buttonProps{
-				Variant: buttonDefault,
-				Size:    sizeSmall,
-			}).Clicked() {
-				c.Services().WriteClipboard(FormatCodexMCPCommand(info))
-			}
-			if uiButton(c, cliInstallButtonLabel(), buttonProps{
-				Variant: buttonDefault,
-				Size:    sizeSmall,
-			}).Clicked() {
-				c.Services().WriteClipboard(FormatCLISymlinkCommand(info))
+		ui.Column(c.Key("settings-mcp-targets")).Gap(8).AlignSelf(ui.Stretch).Children(func() {
+			for _, spec := range integrationTargetSpecs {
+				s := spec
+				st := w.IntegrationState(s.target)
+				applying := w.integrationApplying[s.target]
+				displayPath := s.displayPath(st)
+
+				row := ui.Row(c.Key("mcp-target-"+string(s.target))).Padding(10, 14).Gap(12).Radius(12).
+					AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch)
+				if row.Hovered() {
+					row.Background(tk.FillTertiary)
+				}
+				row.Children(func() {
+					ui.Row(c).Gap(10).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+						ui.Text(c, s.name).FontSize(14).FontWeight(600).TextColor(tk.Text).SingleLine().Shrink(0).MinWidth(96)
+						if tagLabel, tagTone, show := integrationStatusBadge(s, st.Status, w.integrationProbing); show {
+							tag := uiTag(c, tagLabel, tagProps{
+								Color: tagTone,
+								Size:  sizeSmall,
+							}).Shrink(0)
+							if st.Detail != "" {
+								uiTooltip(c, tag, st.Detail)
+							}
+						}
+						ui.Text(c, displayPath).Font("monospace").FontSize(13).TextColor(tk.TextSecondary).Grow(1).SingleLine()
+					})
+
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
+						actionText := s.applyLabel
+						variant := buttonDefault
+						switch {
+						case applying:
+							actionText = s.applyingLabel
+						case st.Status == IntegrationStatusConfigured:
+							actionText = s.reapplyLabel
+							variant = buttonText
+						case st.Status == IntegrationStatusOutdated:
+							actionText = s.updateLabel
+						}
+						if uiButton(c.Key("mcp-apply-"+string(s.target)), actionText, buttonProps{
+							Variant:  variant,
+							Size:     sizeSmall,
+							Disabled: applying,
+						}).Label(s.applyActionLabel).Clicked() {
+							w.ApplyLocalIntegration(s.target)
+						}
+						copyLabel := s.copyActionLabel()
+						if uiCopyActionIcon(c.Key("mcp-copy-"+string(s.target)), copyLabel, s.copyContent(info)) {
+							w.setIntegrationCopyFeedback(s.copyFeedbackTitle, s.copyFeedbackDesc(displayPath))
+						}
+					})
+				})
 			}
 		})
+
+		if fb := w.integrationFeedback; fb != nil {
+			uiAlert(c.Key("settings-mcp-feedback"), fb.Title, alertProps{
+				Type:        fb.Type,
+				Description: fb.Description,
+			})
+		}
 
 		if info.LastError != "" {
 			uiAlert(c.Key("settings-mcp-error"), "本地实时联动未启动", alertProps{
@@ -459,6 +512,71 @@ func (w *Workbench) renderSettingsMCPCard(c *ui.Context, tk *uiTokens) {
 			})
 		}
 	})
+}
+
+func integrationStatusBadge(spec integrationTargetSpec, status IntegrationStatus, probing bool) (string, tagColor, bool) {
+	switch status {
+	case IntegrationStatusConfigured:
+		return spec.configuredLabel, tagSuccess, true
+	case IntegrationStatusOutdated:
+		return "需更新", tagWarning, true
+	case IntegrationStatusUnconfigured:
+		return spec.unconfiguredLabel, tagGray, true
+	case IntegrationStatusError:
+		return "配置异常", tagError, true
+	default:
+		if probing {
+			return "检测中", tagGray, true
+		}
+		return "", "", false
+	}
+}
+
+func uiCopyTextButton(c *ui.Context, label, copiedLabel, content string, p buttonProps) bool {
+	b := ui.ButtonBase(c).Label(label)
+	clicked := false
+	if b.Clicked() {
+		c.Services().WriteClipboard(content)
+		b.Jump("copied", 1)
+		clicked = true
+	}
+	copied := b.AnimateTo("copied", 0, ui.Animation{Duration: copiedFor, NonMotion: true}) > 0
+	styleButton(c, b, "", p)
+	if copied {
+		b.TextColor(tokensOf(c).Success)
+	}
+	b.Children(func() {
+		if copied {
+			ui.Icon(c, iconCheck()).FontSize(14)
+			ui.Text(c, copiedLabel).SingleLine()
+		} else {
+			ui.Text(c, label).SingleLine()
+		}
+	})
+	return clicked
+}
+
+func uiCopyActionIcon(c *ui.Context, label, content string) bool {
+	b := ui.ButtonBase(c).Label(label)
+	clicked := false
+	if b.Clicked() {
+		c.Services().WriteClipboard(content)
+		b.Jump("copied", 1)
+		clicked = true
+	}
+	copied := b.AnimateTo("copied", 0, ui.Animation{Duration: copiedFor, NonMotion: true}) > 0
+	icon := iconCopy()
+	tip := label
+	if copied {
+		icon = iconCheck()
+		tip = "已复制"
+	}
+	styleActionIcon(c, b, icon, actionIconProps{Active: copied})
+	if copied {
+		b.TextColor(tokensOf(c).Success)
+	}
+	uiTooltip(c, b, tip)
+	return clicked
 }
 
 func (w *Workbench) renderSettingsUpdatesCard(c *ui.Context, tk *uiTokens) {

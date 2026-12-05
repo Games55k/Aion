@@ -13,6 +13,14 @@ func TestPlatformMCPAndCLICommands(t *testing.T) {
 	if got := formatCodexMCPCommand(info, "windows"); got != want {
 		t.Fatalf("command=%q", got)
 	}
+	wantClaude := `claude mcp add --scope user aion -- 'C:\Users\O''Brien\应用 %TEMP% !\Aion.exe' 'mcp' '-data-dir' 'C:\data\O''Brien\应用'`
+	if got := formatClaudeCodeMCPCommand(info, "windows"); got != wantClaude {
+		t.Fatalf("claude command=%q", got)
+	}
+	wantLaunch := `& 'C:\Users\O''Brien\应用 %TEMP% !\Aion.exe' 'mcp' '-data-dir' 'C:\data\O''Brien\应用'`
+	if got := formatMCPLaunchCommand(info, "windows"); got != wantLaunch {
+		t.Fatalf("launch command=%q", got)
+	}
 	install := formatCLIInstallCommand(info, "windows")
 	if !strings.HasPrefix(install, "$bin = [IO.Path]::GetDirectoryName('C:\\Users\\O''Brien\\应用 %TEMP% !\\Aion.exe'); ") {
 		t.Fatalf("installation path=%q", install)

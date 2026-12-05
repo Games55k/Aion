@@ -296,15 +296,17 @@ func run(dataDir, snapshotPath string) error {
 			SetTheme: func(th string) {
 				applyNativeThemeSource(th)
 			},
-			UpdateInfo:           updCtrl.Snapshot(),
-			MCPInfo:              mcpCap,
-			CheckForUpdates:      updCtrl.CheckForUpdates,
-			InstallUpdate:        updCtrl.InstallUpdate,
-			CancelUpdate:         updCtrl.CancelUpdate,
-			SkipUpdateVersion:    updCtrl.SkipVersion,
-			RelaunchToUpdate:     updCtrl.Relaunch,
-			SetUpdateCheckPolicy: updCtrl.SetPolicy,
-			LoadFavicon:          frontend.DefaultFaviconLoader,
+			UpdateInfo:             updCtrl.Snapshot(),
+			MCPInfo:                mcpCap,
+			CheckForUpdates:        updCtrl.CheckForUpdates,
+			InstallUpdate:          updCtrl.InstallUpdate,
+			CancelUpdate:           updCtrl.CancelUpdate,
+			SkipUpdateVersion:      updCtrl.SkipVersion,
+			RelaunchToUpdate:       updCtrl.Relaunch,
+			SetUpdateCheckPolicy:   updCtrl.SetPolicy,
+			ProbeLocalIntegrations: frontend.DefaultProbeLocalIntegrations,
+			ApplyLocalIntegration:  frontend.DefaultApplyLocalIntegration,
+			LoadFavicon:            frontend.DefaultFaviconLoader,
 		})
 
 		offResume := mygo.Power.OnResume(updCtrl.OnResume)

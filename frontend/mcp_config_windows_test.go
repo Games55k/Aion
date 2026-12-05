@@ -35,6 +35,9 @@ func main(){ b,_:=json.Marshal(os.Args[1:]);if err:=os.WriteFile(os.Getenv("AION
 	if err := os.WriteFile(filepath.Join(weird, "codex.exe"), data, 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(weird, "claude.exe"), data, 0700); err != nil {
+		t.Fatal(err)
+	}
 	output := filepath.Join(root, "args.json")
 	t.Setenv("AION_TEST_ARGS", output)
 	info := MCPCapability{ExecutablePath: executable, DataDirArg: filepath.Join(weird, "data")}
@@ -61,4 +64,6 @@ func main(){ b,_:=json.Marshal(os.Args[1:]);if err:=os.WriteFile(os.Getenv("AION
 	run(script, []string{"task", "hello world", info.DataDirArg})
 	t.Setenv("PATH", weird+";"+os.Getenv("PATH"))
 	run(FormatCodexMCPCommand(info), []string{"mcp", "add", "aion", "--", executable, "mcp", "-data-dir", info.DataDirArg})
+	run(FormatClaudeCodeMCPCommand(info), []string{"mcp", "add", "--scope", "user", "aion", "--", executable, "mcp", "-data-dir", info.DataDirArg})
+	run(FormatMCPLaunchCommand(info), []string{"mcp", "-data-dir", info.DataDirArg})
 }

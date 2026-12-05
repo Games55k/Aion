@@ -695,6 +695,14 @@ func TestVisualSnapshotRender(t *testing.T) {
 			Ready:          true,
 			ExecutablePath: "/Applications/Aion.app/Contents/MacOS/Aion",
 		},
+		ProbeLocalIntegrations: func(MCPCapability) []IntegrationState {
+			return []IntegrationState{
+				{Target: IntegrationAntigravity, Status: IntegrationStatusConfigured, DisplayPath: "~/.gemini/config/mcp_config.json"},
+				{Target: IntegrationCodex, Status: IntegrationStatusOutdated, DisplayPath: "~/.codex/config.toml", Detail: "当前指向其他实例或数据目录"},
+				{Target: IntegrationClaudeCode, Status: IntegrationStatusUnconfigured, DisplayPath: "~/.claude.json"},
+				{Target: IntegrationCLI, Status: IntegrationStatusConfigured, DisplayPath: "~/.local/bin/aion"},
+			}
+		},
 	})
 	wb.OpenCreateProjectModal()
 	wb.projectModalName = "Aion 1.0 桌面端发布"

@@ -95,18 +95,20 @@ type Host struct {
 	PickSaveFile  func(title, defaultName string, extensions ...string) (string, error)
 	OpenPath      func(path string) error
 	// AttachmentOpenCopy opens a verified temporary copy for extension-based OS associations.
-	AttachmentOpenCopy   bool
-	RevealPath           func(path string) error
-	OpenURL              func(url string) error
-	SetTheme             func(theme string)
-	UpdateInfo           UpdateCapability
-	MCPInfo              MCPCapability
-	CheckForUpdates      func()
-	InstallUpdate        func()
-	CancelUpdate         func()
-	SkipUpdateVersion    func(version string)
-	RelaunchToUpdate     func()
-	SetUpdateCheckPolicy func(policy backend.UpdateCheckPolicy)
+	AttachmentOpenCopy     bool
+	RevealPath             func(path string) error
+	OpenURL                func(url string) error
+	SetTheme               func(theme string)
+	UpdateInfo             UpdateCapability
+	MCPInfo                MCPCapability
+	CheckForUpdates        func()
+	InstallUpdate          func()
+	CancelUpdate           func()
+	SkipUpdateVersion      func(version string)
+	RelaunchToUpdate       func()
+	SetUpdateCheckPolicy   func(policy backend.UpdateCheckPolicy)
+	ProbeLocalIntegrations func(info MCPCapability) []IntegrationState
+	ApplyLocalIntegration  func(target IntegrationTarget, info MCPCapability) (IntegrationState, error)
 	// LoadFavicon fetches and decodes a website favicon for an http(s) job application URL.
 	// When nil (e.g., in headless unit tests), jobs render their company-initial monogram without network I/O.
 	LoadFavicon func(ctx context.Context, rawURL string) (*ui.Bitmap, error)
@@ -437,6 +439,12 @@ type Workbench struct {
 	pendingRestoreZip         string
 	updateInfo                UpdateCapability
 	mcpInfo                   MCPCapability
+	integrationStates         map[IntegrationTarget]IntegrationState
+	integrationApplying       map[IntegrationTarget]bool
+	integrationTargetVer      map[IntegrationTarget]uint64
+	integrationProbeSeq       uint64
+	integrationProbing        bool
+	integrationFeedback       *integrationFeedback
 	updateCheckEnabled        bool
 	updateCheckIntervalSelect string
 	updateModalOpen           bool
@@ -459,6 +467,9 @@ func New(app *backend.App, host Host) *Workbench {
 	w := &Workbench{
 		app:                       app,
 		settingErrors:             make(map[string]string),
+		integrationStates:         make(map[IntegrationTarget]IntegrationState),
+		integrationApplying:       make(map[IntegrationTarget]bool),
+		integrationTargetVer:      make(map[IntegrationTarget]uint64),
 		host:                      host,
 		detailExpanded:            false,
 		activeModule:              "projects",
@@ -2988,6 +2999,7 @@ func (w *Workbench) reloadSettings(async bool) {
 	initialPolicy := w.backupPolicyDraft()
 	initialUpdateCheck := w.updateCheckPolicyDraft()
 	initialHidden := w.hiddenModulesList()
+	w.probeLocalIntegrations(async)
 	w.loadUI("settings", async, func() func() {
 		ctx := context.Background()
 		ws := settings.LoadWorkbenchSettings(ctx)
