@@ -25,10 +25,12 @@ var supportedProtocolVersions = map[string]bool{
 	"2024-11-05": true,
 }
 
-const serverInstructions = "Aion is a local-first macOS personal workbench with Projects/Kanban Tasks and Job Applications (求职). " +
-	"Start with get_workspace_summary to inspect active projects and job applications. " +
-	"All update_* tools perform partial updates (omitted fields are preserved). " +
-	"All dates use YYYY-MM-DD. Deletions are soft-deletes into Trash and can be undone with restore_trash_item."
+const serverInstructions = "Aion is a local-first macOS and Windows personal workbench with Projects/Kanban Tasks and Job Applications (求职). " +
+	"Start with get_workspace_summary to inspect active projects and job applications before creating items. " +
+	"All update_* tools perform partial updates (omitted fields are preserved; when editing subtasks, read get_task first and preserve existing subtask id values). " +
+	"All dates use YYYY-MM-DD (local calendar date). " +
+	"For job timelines, use change_job_stage to advance the current stage, add_job_note for notes without stage change, backfill_job_stage for historical stages without overwriting current progress, and close_job_application (with stage_override='offer' for offer outcomes if needed) / reopen_job_application for lifecycle transitions. " +
+	"Deletions are soft-deletes into Trash and can be undone with restore_trash_item."
 
 // Caller abstracts the local IPC/direct backend router.
 type Caller interface {

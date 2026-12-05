@@ -360,7 +360,7 @@ func TestReplacementFailureRollsBack(t *testing.T) {
 	seed(t, s, "live", "survives failed replacement")
 	service := New(s)
 	injected := errors.New("injected database replacement failure")
-	service.replaceDatabase = func(context.Context, string) error { return injected }
+	service.replaceDatabase = func(context.Context, *store.ExclusiveScope, string) error { return injected }
 	result, err := service.Restore(testCtx, source)
 	if !errors.Is(err, injected) || result.SafetyBackupPath == "" {
 		t.Fatalf("%+v %v", result, err)

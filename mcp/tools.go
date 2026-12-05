@@ -28,6 +28,14 @@ func strProp(desc string) map[string]any {
 	return map[string]any{"type": "string", "description": desc}
 }
 
+func dateProp(desc string) map[string]any {
+	return map[string]any{"type": "string", "description": desc, "pattern": `^\d{4}-\d{2}-\d{2}$`}
+}
+
+func clearableDateProp(desc string) map[string]any {
+	return map[string]any{"type": "string", "description": desc, "pattern": `^(\d{4}-\d{2}-\d{2})?$`}
+}
+
 func enumProp(desc string, values ...string) map[string]any {
 	return map[string]any{"type": "string", "description": desc, "enum": values}
 }
@@ -143,8 +151,8 @@ func builtinTools() []toolSpec {
 				"status":           enumProp("Optional board column status filter.", taskStatuses...),
 				"priority":         enumProp("Optional priority filter.", taskPriority...),
 				"tags":             strArrayProp("Optional exact tags filter (task must match all listed tags)."),
-				"due_before":       strProp("Optional inclusive upper bound on due_date (YYYY-MM-DD)."),
-				"due_after":        strProp("Optional inclusive lower bound on due_date (YYYY-MM-DD)."),
+				"due_before":       dateProp("Optional inclusive upper bound on due_date (YYYY-MM-DD)."),
+				"due_after":        dateProp("Optional inclusive lower bound on due_date (YYYY-MM-DD)."),
 				"has_due_date":     boolProp("Optional filter for whether due_date is set."),
 				"limit":            intProp("Maximum number of results to return (default 50, max 200)."),
 			}),
@@ -181,7 +189,7 @@ func builtinTools() []toolSpec {
 				"priority":    enumProp("Task priority.", taskPriority...),
 				"tags":        strArrayProp("Optional list of tags."),
 				"subtasks":    subtasksProp("Optional list of subtasks."),
-				"due_date":    strProp("Optional due date in YYYY-MM-DD format."),
+				"due_date":    dateProp("Optional due date in YYYY-MM-DD format."),
 			}, "project_id", "title"),
 			ipcMethod: ipc.MethodTasksCreate,
 		},
@@ -196,7 +204,7 @@ func builtinTools() []toolSpec {
 				"priority":    enumProp("New priority.", taskPriority...),
 				"tags":        strArrayProp("Replacement tag list (pass [] to clear tags)."),
 				"subtasks":    subtasksProp("Replacement subtask list (preserve existing IDs when editing)."),
-				"due_date":    strProp("New due date in YYYY-MM-DD format, or empty string to clear."),
+				"due_date":    clearableDateProp("New due date in YYYY-MM-DD format, or empty string to clear."),
 			}, "id"),
 			ipcMethod: ipc.MethodTasksUpdate,
 		},
@@ -237,7 +245,7 @@ func builtinTools() []toolSpec {
 				"query":        strProp("Case-insensitive substring matched against company or position name."),
 				"stage":        enumProp("Optional pipeline stage filter.", jobStages...),
 				"outcome":      enumProp("Optional closure outcome filter.", jobOutcomes...),
-				"applied_date": strProp("Optional exact applied date filter (YYYY-MM-DD)."),
+				"applied_date": dateProp("Optional exact applied date filter (YYYY-MM-DD)."),
 				"sort":         enumProp("Sort order.", jobSorts...),
 			}),
 			ipcMethod: ipc.MethodJobsList,
@@ -256,7 +264,7 @@ func builtinTools() []toolSpec {
 			InputSchema: objSchema(map[string]any{
 				"company_name":    strProp("Company name."),
 				"position_name":   strProp("Job title / position name."),
-				"applied_date":    strProp("Applied date in YYYY-MM-DD format (defaults to today if omitted)."),
+				"applied_date":    dateProp("Applied date in YYYY-MM-DD format (defaults to today if omitted)."),
 				"stage":           enumProp("Initial pipeline stage (defaults to applied).", jobStages...),
 				"application_url": strProp("Optional http/https job posting or portal URL."),
 				"channel":         strProp("Optional application source/channel (e.g. 官网, 内推, Boss直聘)."),
@@ -271,7 +279,7 @@ func builtinTools() []toolSpec {
 				"id":              strProp("Job application ID."),
 				"company_name":    strProp("New company name."),
 				"position_name":   strProp("New position name."),
-				"applied_date":    strProp("New applied date (YYYY-MM-DD)."),
+				"applied_date":    dateProp("New applied date (YYYY-MM-DD)."),
 				"application_url": strProp("New http/https URL, or empty string to clear."),
 				"channel":         strProp("New channel."),
 				"notes":           strProp("New notes."),
@@ -295,7 +303,7 @@ func builtinTools() []toolSpec {
 			InputSchema: objSchema(map[string]any{
 				"application_id": strProp("Job application ID."),
 				"note":           strProp("Timeline note content."),
-				"occurred_date":  strProp("Optional calendar date (YYYY-MM-DD); defaults to today."),
+				"occurred_date":  dateProp("Optional calendar date (YYYY-MM-DD); defaults to today."),
 			}, "application_id", "note"),
 			ipcMethod: ipc.MethodJobsAddNote,
 		},
@@ -305,7 +313,7 @@ func builtinTools() []toolSpec {
 			InputSchema: objSchema(map[string]any{
 				"application_id": strProp("Job application ID."),
 				"stage":          enumProp("Historical stage to backfill.", jobStages...),
-				"occurred_date":  strProp("Historical occurrence date (YYYY-MM-DD)."),
+				"occurred_date":  dateProp("Historical occurrence date (YYYY-MM-DD)."),
 				"note":           strProp("Optional note for the backfilled stage."),
 			}, "application_id", "stage", "occurred_date"),
 			ipcMethod: ipc.MethodJobsBackfillStage,

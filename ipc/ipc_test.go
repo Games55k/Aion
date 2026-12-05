@@ -380,3 +380,33 @@ func TestServerCloseDisconnectsIdleClients(t *testing.T) {
 	}
 	reopened.Close()
 }
+
+// Local IPC handler must reject destructive, backup-restore, and settings-mutation methods outside its non-destructive surface.
+func TestIPCNonDestructiveSurfaceRejectsForbiddenMethods(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	app, err := backend.Open(ctx, backend.Options{DataDir: root, DisableScheduler: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	h := NewHandler(app, nil)
+	forbidden := []string{
+		"trash.clear",
+		"trash.purge",
+		"trash.delete_permanent",
+		"projects.delete_permanent",
+		"tasks.delete_permanent",
+		"jobs.delete_permanent",
+		"backup.restore",
+		"backup.export",
+		"settings.set",
+		"settings.update",
+	}
+	for _, m := range forbidden {
+		if _, err := h.Call(ctx, m, nil); err == nil {
+			t.Fatalf("IPC method %q unexpectedly succeeded", m)
+		}
+	}
+}

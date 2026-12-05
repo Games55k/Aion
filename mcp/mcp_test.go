@@ -408,3 +408,79 @@ func TestServeCancellationInterruptsIdleInput(t *testing.T) {
 		})
 	}
 }
+
+// Built-in MCP tools must strictly remain within the non-destructive allowlist and stay in sync with backend model enums and date schema constraints.
+func TestMCPToolSafetyAllowlistAndSchemaSync(t *testing.T) {
+	allowedTools := map[string]string{
+		"get_workspace_summary":  ipc.MethodWorkspaceSummary,
+		"list_projects":          ipc.MethodProjectsList,
+		"create_project":         ipc.MethodProjectsCreate,
+		"update_project":         ipc.MethodProjectsUpdate,
+		"archive_project":        ipc.MethodProjectsArchive,
+		"trash_project":          ipc.MethodProjectsTrash,
+		"search_tasks":           ipc.MethodTasksSearch,
+		"list_tasks":             ipc.MethodTasksList,
+		"get_task":               ipc.MethodTasksGet,
+		"create_task":            ipc.MethodTasksCreate,
+		"update_task":            ipc.MethodTasksUpdate,
+		"move_task":              ipc.MethodTasksMove,
+		"attach_file_to_task":    ipc.MethodTasksAttach,
+		"trash_task":             ipc.MethodTasksTrash,
+		"list_job_applications":  ipc.MethodJobsList,
+		"get_job_application":    ipc.MethodJobsGet,
+		"create_job_application": ipc.MethodJobsCreate,
+		"update_job_application": ipc.MethodJobsUpdate,
+		"change_job_stage":       ipc.MethodJobsChangeStage,
+		"add_job_note":           ipc.MethodJobsAddNote,
+		"backfill_job_stage":     ipc.MethodJobsBackfillStage,
+		"close_job_application":  ipc.MethodJobsClose,
+		"reopen_job_application": ipc.MethodJobsReopen,
+		"trash_job_application":  ipc.MethodJobsTrash,
+		"list_trash":             ipc.MethodTrashList,
+		"restore_trash_item":     ipc.MethodTrashRestore,
+	}
+
+	tools := builtinTools()
+	if len(tools) != len(allowedTools) {
+		t.Fatalf("builtinTools count = %d, want exact allowlist count %d", len(tools), len(allowedTools))
+	}
+	seen := make(map[string]bool, len(tools))
+	for _, tool := range tools {
+		wantMethod, ok := allowedTools[tool.Name]
+		if !ok {
+			t.Fatalf("unallowlisted MCP tool exposed (check non-destructive boundary): %q -> %q", tool.Name, tool.ipcMethod)
+		}
+		if tool.ipcMethod != wantMethod {
+			t.Fatalf("tool %q mapped to %q, want %q", tool.Name, tool.ipcMethod, wantMethod)
+		}
+		if seen[tool.Name] {
+			t.Fatalf("duplicate MCP tool %q", tool.Name)
+		}
+		seen[tool.Name] = true
+	}
+
+	for _, s := range taskStatuses {
+		if !model.Status(s).Valid() {
+			t.Fatalf("MCP task status enum %q is not valid in model.Status", s)
+		}
+	}
+	for _, p := range taskPriority {
+		if !model.Priority(p).Valid() {
+			t.Fatalf("MCP task priority enum %q is not valid in model.Priority", p)
+		}
+	}
+	wantStages := model.AllJobStages()
+	if len(jobStages) != len(wantStages) {
+		t.Fatalf("MCP jobStages count = %d, want %d", len(jobStages), len(wantStages))
+	}
+	for i, s := range wantStages {
+		if jobStages[i] != string(s) {
+			t.Fatalf("MCP jobStages[%d] = %q, want %q", i, jobStages[i], s)
+		}
+	}
+	for _, o := range jobOutcomes {
+		if !model.JobOutcome(o).Valid() {
+			t.Fatalf("MCP job outcome enum %q is not valid in model.JobOutcome", o)
+		}
+	}
+}

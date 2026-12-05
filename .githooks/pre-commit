@@ -22,3 +22,4 @@ fi
 
 go vet ./...
 go tool mygo vet .
+go test ./internal/repoaudit

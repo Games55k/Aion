@@ -39,7 +39,7 @@ const (
 
 type Service struct {
 	store           *store.Store
-	replaceDatabase func(context.Context, string) error
+	replaceDatabase func(context.Context, *store.ExclusiveScope, string) error
 	now             func() time.Time
 }
 
@@ -50,7 +50,13 @@ type Options struct {
 }
 
 func New(s *store.Store, options ...Options) *Service {
-	service := &Service{store: s, replaceDatabase: s.ReplaceDatabaseLocked, now: time.Now}
+	service := &Service{
+		store: s,
+		replaceDatabase: func(ctx context.Context, ex *store.ExclusiveScope, stagedPath string) error {
+			return ex.ReplaceDatabase(ctx, stagedPath)
+		},
+		now: time.Now,
+	}
 	for _, o := range options {
 		if o.Now != nil {
 			service.now = o.Now
@@ -277,8 +283,8 @@ func (s *Service) ExportOverwrite(ctx context.Context, destination string) error
 }
 
 func (s *Service) export(ctx context.Context, destination string, overwrite bool) error {
-	return s.store.BackupOperation(ctx, func() error {
-		_, err := s.exportSnapshot(ctx, destination, "manual", overwrite)
+	return s.store.BackupOperation(ctx, func(op *store.BackupScope) error {
+		_, err := s.exportSnapshot(ctx, op, destination, "manual", overwrite)
 		return err
 	})
 }
@@ -342,10 +348,10 @@ func (s *Service) snapshotLocked(ctx context.Context, db *sql.DB) (*exportSnapsh
 }
 
 // exportSnapshot releases Store before compression, hashing, and publication.
-// The caller holds BackupOperation, so restores and ownership rotation cannot race.
-func (s *Service) exportSnapshot(ctx context.Context, destination, kind string, overwrite bool) (string, error) {
+// Requiring *store.BackupScope guarantees restores and ownership rotation cannot race.
+func (s *Service) exportSnapshot(ctx context.Context, op *store.BackupScope, destination, kind string, overwrite bool) (string, error) {
 	var snapshot *exportSnapshot
-	err := s.store.Exclusive(ctx, func(db *sql.DB) error {
+	err := op.Exclusive(ctx, func(db *sql.DB, _ *store.ExclusiveScope) error {
 		if _, err := s.store.ValidateExportTarget(destination, overwrite); err != nil {
 			return err
 		}
@@ -754,18 +760,18 @@ func validateDB(ctx context.Context, path string, expected []schemaObject) ([]at
 
 func (s *Service) Restore(ctx context.Context, source string) (RestoreResult, error) {
 	var result RestoreResult
-	err := s.store.BackupOperation(ctx, func() error {
+	err := s.store.BackupOperation(ctx, func(op *store.BackupScope) error {
 		var err error
-		result, err = s.restore(ctx, source)
+		result, err = s.restore(ctx, op, source)
 		return err
 	})
 	return result, err
 }
 
-func (s *Service) restore(ctx context.Context, source string) (RestoreResult, error) {
+func (s *Service) restore(ctx context.Context, op *store.BackupScope, source string) (RestoreResult, error) {
 	var result RestoreResult
 	var expected []schemaObject
-	err := s.store.Exclusive(ctx, func(db *sql.DB) error { var e error; expected, e = schema(ctx, db); return e })
+	err := op.Exclusive(ctx, func(db *sql.DB, _ *store.ExclusiveScope) error { var e error; expected, e = schema(ctx, db); return e })
 	if err != nil {
 		return result, err
 	}
@@ -779,7 +785,7 @@ func (s *Service) restore(ctx context.Context, source string) (RestoreResult, er
 			os.RemoveAll(dir)
 		}
 	}()
-	err = s.store.Exclusive(ctx, func(db *sql.DB) error {
+	err = op.Exclusive(ctx, func(db *sql.DB, ex *store.ExclusiveScope) error {
 		backupDir := filepath.Join(s.store.Root(), "backups")
 		if st, err := os.Lstat(backupDir); err == nil {
 			if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
@@ -817,7 +823,7 @@ func (s *Service) restore(ctx context.Context, source string) (RestoreResult, er
 			}
 			return err
 		}
-		if err := s.replaceDatabase(ctx, filepath.Join(dir, "database.sqlite")); err != nil {
+		if err := s.replaceDatabase(ctx, ex, filepath.Join(dir, "database.sqlite")); err != nil {
 			// Preserve the original attachments until their rollback succeeds.
 			moveErr := os.Rename(live, filepath.Join(dir, "failed-attachments"))
 			rollbackErr := os.Rename(old, live)

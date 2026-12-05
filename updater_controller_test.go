@@ -204,20 +204,8 @@ func TestUpdateControllerSilentFailureAndSingleFlightPromotion(t *testing.T) {
 	ctrl.beginCheck(false, 0)
 	<-started
 	release <- struct{}{}
-	// Wait until the check goroutine finishes.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		ctrl.mu.Lock()
-		busy := ctrl.checking
-		ctrl.mu.Unlock()
-		if !busy {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("silent failing check did not finish")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	// Wait until the check goroutine finishes deterministically without polling.
+	ctrl.wg.Wait()
 	if snap := ctrl.Snapshot(); snap.Status != frontend.UpdateAvailable || snap.AvailableVersion != "0.2.0" || snap.LastError != "" {
 		t.Fatalf("silent error clobbered available update: %+v", snap)
 	}
@@ -593,25 +581,25 @@ func TestUpdateControllerConcurrentDiskPersistencePreservesSkippedVersion(t *tes
 	<-firstWriteEntered
 
 	// Concurrently skip 0.2.0 while the check's disk persistence is still blocked.
+	skipStateUpdated := make(chan struct{})
+	var skipHookOnce sync.Once
+	ctrl.mu.Lock()
+	ctrl.beforeDiskPersistHook = func() {
+		skipHookOnce.Do(func() { close(skipStateUpdated) })
+	}
+	ctrl.mu.Unlock()
+
 	skipDone := make(chan struct{})
 	go func() {
 		defer close(skipDone)
 		ctrl.SkipVersion("0.2.0")
 	}()
 
-	// Wait until SkipVersion has updated in-memory state and is waiting on diskMu, then release the first write.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		ctrl.mu.Lock()
-		skipped := ctrl.disk.SkippedVersion
-		ctrl.mu.Unlock()
-		if skipped == "0.2.0" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("SkipVersion did not update disk state in time")
-		}
-		time.Sleep(time.Millisecond)
+	// Wait until SkipVersion has updated in-memory state and reached persistDiskState, then release the first write.
+	select {
+	case <-skipStateUpdated:
+	case <-time.After(2 * time.Second):
+		t.Fatal("SkipVersion did not reach persistDiskState in time")
 	}
 	close(releaseFirstWrite)
 	<-skipDone

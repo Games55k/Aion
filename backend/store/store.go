@@ -197,20 +197,58 @@ func (s *Store) transaction(ctx context.Context, fn func(*sql.Tx) error) error {
 	})
 }
 
+// BackupScope witnesses that the caller holds Store.BackupOperation.
+// Acquire Exclusive through BackupScope to guarantee BackupOperation -> Exclusive order.
+type BackupScope struct {
+	s *Store
+}
+
+// Exclusive acquires Store.Exclusive while holding Store.BackupOperation.
+func (b *BackupScope) Exclusive(ctx context.Context, fn func(*sql.DB, *ExclusiveScope) error) error {
+	if b == nil || b.s == nil {
+		return errors.New("invalid backup scope")
+	}
+	return b.s.ExclusiveScope(ctx, fn)
+}
+
+// ExclusiveScope witnesses that the caller holds Store.Exclusive.
+// Methods that require Store.Exclusive (such as ReplaceDatabase) live on this type
+// so the compiler enforces locking discipline.
+type ExclusiveScope struct {
+	s *Store
+}
+
+// ReplaceDatabase atomically replaces the live database, reopening the old one on failure.
+// Source is copied, never consumed.
+func (e *ExclusiveScope) ReplaceDatabase(ctx context.Context, stagedPath string) error {
+	if e == nil || e.s == nil {
+		return errors.New("invalid exclusive scope")
+	}
+	return e.s.replaceDatabaseLocked(ctx, stagedPath)
+}
+
 // BackupOperation serializes exports, restores and ownership rotation without
 // excluding business transactions. Always acquire it before Exclusive, never inside it.
-func (s *Store) BackupOperation(ctx context.Context, fn func() error) error {
+func (s *Store) BackupOperation(ctx context.Context, fn func(*BackupScope) error) error {
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return fn()
+	return fn(&BackupScope{s: s})
 }
 
 // Exclusive serializes database AND managed-file operations. Callbacks must not
 // reenter Store methods which acquire the lock.
 func (s *Store) Exclusive(ctx context.Context, fn func(*sql.DB) error) error {
+	return s.ExclusiveScope(ctx, func(db *sql.DB, _ *ExclusiveScope) error {
+		return fn(db)
+	})
+}
+
+// ExclusiveScope serializes database AND managed-file operations and passes an
+// ExclusiveScope capability witnessing the held lock.
+func (s *Store) ExclusiveScope(ctx context.Context, fn func(*sql.DB, *ExclusiveScope) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -222,7 +260,7 @@ func (s *Store) Exclusive(ctx context.Context, fn func(*sql.DB) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return fn(s.db)
+	return fn(s.db, &ExclusiveScope{s: s})
 }
 func (s *Store) Close() error {
 	s.backupMu.Lock()
@@ -243,9 +281,9 @@ func (s *Store) Close() error {
 	return err
 }
 
-// ReplaceDatabaseLocked atomically replaces the live database, reopening the old
-// one on failure. Caller MUST hold Exclusive. Source is copied, never consumed.
-func (s *Store) ReplaceDatabaseLocked(ctx context.Context, stagedPath string) error {
+// replaceDatabaseLocked atomically replaces the live database, reopening the old
+// one on failure. Only reachable via ExclusiveScope.ReplaceDatabase. Source is copied, never consumed.
+func (s *Store) replaceDatabaseLocked(ctx context.Context, stagedPath string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

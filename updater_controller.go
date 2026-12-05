@@ -72,8 +72,9 @@ type updateController struct {
 	emitMu sync.Mutex
 	diskMu sync.Mutex
 
-	// saveDiskHook is used by tests to deterministically interleave concurrent disk writes.
-	saveDiskHook func(updaterDiskState)
+	// saveDiskHook and beforeDiskPersistHook are used by tests to deterministically interleave concurrent disk writes.
+	saveDiskHook          func(updaterDiskState)
+	beforeDiskPersistHook func()
 
 	mu               sync.Mutex
 	policy           backend.UpdateCheckPolicy
@@ -172,6 +173,12 @@ func (c *updateController) loadDiskStateLocked() {
 }
 
 func (c *updateController) persistDiskState() {
+	c.mu.Lock()
+	beforeHook := c.beforeDiskPersistHook
+	c.mu.Unlock()
+	if beforeHook != nil {
+		beforeHook()
+	}
 	c.diskMu.Lock()
 	defer c.diskMu.Unlock()
 	c.mu.Lock()

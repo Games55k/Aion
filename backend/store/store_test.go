@@ -73,7 +73,7 @@ func TestTransactionsReopenAndLock(t *testing.T) {
 	}
 }
 
-// ReplaceDatabaseLocked atomically swaps the live SQLite database with a verified snapshot.
+// ExclusiveScope.ReplaceDatabase atomically swaps the live SQLite database with a verified snapshot.
 func TestReplaceDatabase(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
@@ -91,7 +91,7 @@ func TestReplaceDatabase(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.Exclusive(ctx, func(_ *sql.DB) error { return s.ReplaceDatabaseLocked(ctx, snapshot) }); err != nil {
+	if err = s.ExclusiveScope(ctx, func(_ *sql.DB, ex *ExclusiveScope) error { return ex.ReplaceDatabase(ctx, snapshot) }); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.Read(ctx, func(tx *sql.Tx) error {
@@ -115,14 +115,14 @@ func TestFailedReplacementDoesNotCreateMissingDatabase(t *testing.T) {
 	defer s.Close()
 	ctx := context.Background()
 	snapshot := filepath.Join(t.TempDir(), "snapshot.sqlite")
-	err = s.Exclusive(ctx, func(db *sql.DB) error {
+	err = s.ExclusiveScope(ctx, func(db *sql.DB, ex *ExclusiveScope) error {
 		if _, err := db.Exec("VACUUM INTO ?", snapshot); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Rename(s.DBPath(), s.DBPath()+".moved"); err != nil {
 			t.Fatal(err)
 		}
-		return s.ReplaceDatabaseLocked(ctx, snapshot)
+		return ex.ReplaceDatabase(ctx, snapshot)
 	})
 	if err == nil {
 		t.Fatal("replaced a missing database")

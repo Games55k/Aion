@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"aion/backend/model"
+	"aion/backend/store"
 )
 
 const (
@@ -321,7 +322,7 @@ func (s *Service) recordSafetyBackup(ctx context.Context, path, hash string, res
 // stop it before Store.Close. Last-success/error never come from restored SQL.
 func (s *Service) RunDue(ctx context.Context) (string, error) {
 	var created string
-	err := s.store.BackupOperation(ctx, func() error {
+	err := s.store.BackupOperation(ctx, func(op *store.BackupScope) error {
 		st, err := s.loadState()
 		if err != nil {
 			return err
@@ -342,7 +343,7 @@ func (s *Service) RunDue(ctx context.Context) (string, error) {
 			return fail(err)
 		}
 		path := filepath.Join(p.Directory, "auto-"+model.NewID()+".zip")
-		h, err := s.exportSnapshot(ctx, path, "auto", false)
+		h, err := s.exportSnapshot(ctx, op, path, "auto", false)
 		if err != nil {
 			return fail(err)
 		}

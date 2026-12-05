@@ -42,6 +42,7 @@ jobs:
         run: |
           go vet ./...
           go tool mygo vet .
+          go test ./internal/repoaudit
 
       - name: Run full test suite
         run: go test ./...
@@ -69,7 +70,7 @@ jobs:
           go build ./...
           go vet ./...
           go tool mygo vet .
-          go test ./backend/model ./backend/projects ./backend/jobapplications ./cli ./mcp
+          go test ./internal/repoaudit ./backend/model ./backend/projects ./backend/jobapplications ./cli ./mcp
           go test ./backend/store -run '^TestSQLiteFileURL$'
           go test ./backend/backup -run 'TestRoundTripAndSafety|TestRestoreKeepsLocalBackupDirectory|TestRestoreWithEscapedDatabasePath|TestRejectBeforeLiveChanges'
           go test ./frontend -run 'TestAttachmentOpenCopy|TestSettingsMCPCard' -count=5
