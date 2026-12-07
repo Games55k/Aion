@@ -56,51 +56,53 @@ func (w *Workbench) renderTrashView(c *ui.Context, tk *uiTokens) {
 	deletedProjects, filtered := tc.deletedProjects, tc.filtered
 
 	ui.Scroll(c).Fill().Background(tk.BgLayout).Children(func() {
-		uiCol(c, 28, func() {
-			uiRowBetween(c, 16, func() {
-				uiRow(c, 12, func() {
-					uiH2(c, tk, "回收站")
-					ui.Text(c, fmt.Sprintf("共 %d 项", len(w.trashItems))).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Padding(40, 48, 56, 48).Gap(28).WidthPercent(100).MaxWidth(960).Children(func() {
+				uiRowBetween(c, 16, func() {
+					uiRow(c, 12, func() {
+						uiH2(c, tk, "回收站")
+						ui.Text(c, fmt.Sprintf("共 %d 项", len(w.trashItems))).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
+					})
+					if len(w.trashItems) > 0 && uiButton(c, "清空回收站", buttonProps{Danger: true, Disabled: w.IsBusy()}).Clicked() {
+						w.confirmClearTrashOpen = true
+					}
 				})
-				if len(w.trashItems) > 0 && uiButton(c, "清空回收站", buttonProps{Danger: true, Disabled: w.IsBusy()}).Clicked() {
-					w.confirmClearTrashOpen = true
-				}
-			})
 
-			uiRow(c, 12, func() {
-				bSearch, bKind := w.trashSearch, w.trashKindFilter
-				uiWidthBox(c, 240, func() {
-					uiSearchBar(c, &w.trashSearch, searchBarProps{Placeholder: "搜索", Size: sizeSmall}).Label("搜索回收站")
-				})
-				uiWidthBox(c, 140, func() {
-					uiSelect(c.Key("trash-kind-filter"), &w.trashKindFilter, selectProps{Size: sizeSmall, Options: trashKindOptions}).Label("回收站类型筛选")
-				})
-				if w.trashSearch != bSearch || w.trashKindFilter != bKind {
-					filtered = w.filterTrashItems()
-				}
-				if strings.TrimSpace(w.trashSearch) != "" || w.trashKindFilter != "" {
-					ui.Text(c, fmt.Sprintf("匹配 %d / %d 项", len(filtered), len(w.trashItems))).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
-					if uiButton(c, "清除筛选", buttonProps{Variant: buttonText, Size: sizeSmall}).Clicked() {
-						w.trashSearch, w.trashKindFilter = "", ""
+				uiRow(c, 12, func() {
+					bSearch, bKind := w.trashSearch, w.trashKindFilter
+					uiWidthBox(c, 240, func() {
+						uiSearchBar(c, &w.trashSearch, searchBarProps{Placeholder: "搜索", Size: sizeSmall}).Label("搜索回收站")
+					})
+					uiWidthBox(c, 140, func() {
+						uiSelect(c.Key("trash-kind-filter"), &w.trashKindFilter, selectProps{Size: sizeSmall, Options: trashKindOptions}).Label("回收站类型筛选")
+					})
+					if w.trashSearch != bSearch || w.trashKindFilter != bKind {
 						filtered = w.filterTrashItems()
 					}
-				}
-			}).AlignSelf(ui.Stretch)
+					if strings.TrimSpace(w.trashSearch) != "" || w.trashKindFilter != "" {
+						ui.Text(c, fmt.Sprintf("匹配 %d / %d 项", len(filtered), len(w.trashItems))).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
+						if uiButton(c, "清除筛选", buttonProps{Variant: buttonText, Size: sizeSmall}).Clicked() {
+							w.trashSearch, w.trashKindFilter = "", ""
+							filtered = w.filterTrashItems()
+						}
+					}
+				}).AlignSelf(ui.Stretch)
 
-			if len(filtered) == 0 {
-				ui.Column(c).Padding(48, 0).AlignItems(ui.Start).Children(func() {
-					ui.Text(c, pick(len(w.trashItems) > 0, "没有匹配的条目", "回收站为空")).FontSize(16).TextColor(tk.TextSecondary)
+				if len(filtered) == 0 {
+					ui.Column(c).Padding(48, 0).AlignItems(ui.Start).Children(func() {
+						ui.Text(c, pick(len(w.trashItems) > 0, "没有匹配的条目", "回收站为空")).FontSize(16).TextColor(tk.TextSecondary)
+					})
+					return
+				}
+
+				uiCol(c, 8, func() {
+					for _, item := range filtered {
+						_, parentInTrash := deletedProjects[item.ProjectID]
+						w.renderTrashRow(c.Key(item.Kind+"-"+item.ID), tk, item, parentInTrash)
+					}
 				})
-				return
-			}
-
-			uiCol(c, 8, func() {
-				for _, item := range filtered {
-					_, parentInTrash := deletedProjects[item.ProjectID]
-					w.renderTrashRow(c.Key(item.Kind+"-"+item.ID), tk, item, parentInTrash)
-				}
 			})
-		}).Padding(40, 64, 56, 64).MaxWidth(960)
+		})
 	})
 }
 

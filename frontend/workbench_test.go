@@ -4648,3 +4648,38 @@ func TestThemeSegmentedControlSwitchesAllModesWithIcons(t *testing.T) {
 		t.Fatalf("expected Host.SetTheme calls %v, got %v", wantApplied, appliedThemes)
 	}
 }
+
+// Trash view horizontally centers its max-width content column within wide viewports.
+func TestTrashViewHorizontallyCentered(t *testing.T) {
+	app, wb, tt := openTestWorkbench(t, t.TempDir(), Host{})
+	p, err := app.Projects.CreateProject(context.Background(), projects.ProjectInput{Name: "待删项目"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb.ReloadAll()
+	wb.SoftDeleteProject(p.ID)
+	wb.NavigateTo(NavTrash)
+	tt.Frame()
+
+	search, ok := tt.Find("搜索回收站")
+	if !ok {
+		t.Fatal("missing trash search input")
+	}
+	clearBtn, ok := tt.Find("清空回收站")
+	if !ok {
+		t.Fatal("missing clear trash button")
+	}
+	// Centered MaxWidth(960) with 48px horizontal padding should have symmetric left/right margins.
+	winW := float32(1400)
+	if bar, ok := tt.Find("快速新建"); ok {
+		winW = bar.X + bar.W + 16
+	}
+	leftMargin := search.X
+	rightMargin := winW - (clearBtn.X + clearBtn.W)
+	if leftMargin < 150 || rightMargin < 150 {
+		t.Fatalf("expected trash content centered (winW=%.1f left=%.1f right=%.1f), search=%+v clear=%+v", winW, leftMargin, rightMargin, search, clearBtn)
+	}
+	if diff := leftMargin - rightMargin; diff < -32 || diff > 32 {
+		t.Fatalf("expected symmetric horizontal margins (winW=%.1f left=%.1f right=%.1f)", winW, leftMargin, rightMargin)
+	}
+}
