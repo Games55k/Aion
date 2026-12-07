@@ -3,6 +3,7 @@ module aion
 go 1.27.3
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/egoist/mygo v0.10.0
 	golang.org/x/image v0.48.0
 	golang.org/x/sys v0.50.0

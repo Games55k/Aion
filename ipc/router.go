@@ -14,32 +14,23 @@ import (
 	"aion/backend"
 )
 
-// Router executes local RPC calls transparently against a running Aion GUI
-// (via its Unix domain socket) or falls back to opening backend.App for the
-// duration of a single call when the GUI is not running.
-//
-// Because long-lived MCP processes must never hold .aion.lock while idle,
-// Router holds zero persistent locks or database handles between calls.
 type Router struct {
 	dataDir      string
 	now          func() time.Time
 	retryTimeout time.Duration
 }
 
-// RouterOptions configures optional dependencies for Router.
 type RouterOptions struct {
 	DataDir      string
 	Now          func() time.Time
 	RetryTimeout time.Duration
 }
 
-// NewRouter creates a lock-free IPC/direct router for the given data directory.
 func NewRouter(opts RouterOptions) (*Router, error) {
 	dir := opts.DataDir
 	if dir == "" {
 		var err error
-		dir, err = backend.DefaultDataDir()
-		if err != nil {
+		if dir, err = backend.DefaultDataDir(); err != nil {
 			return nil, err
 		}
 	}
@@ -47,17 +38,11 @@ func NewRouter(opts RouterOptions) (*Router, error) {
 	if timeout <= 0 {
 		timeout = 2 * time.Second
 	}
-	return &Router{
-		dataDir:      dir,
-		now:          opts.Now,
-		retryTimeout: timeout,
-	}, nil
+	return &Router{dataDir: dir, now: opts.Now, retryTimeout: timeout}, nil
 }
 
-// DataDir returns the resolved data directory targeted by this router.
 func (r *Router) DataDir() string { return r.dataDir }
 
-// Call executes method with JSON params and returns the JSON-encoded result.
 func (r *Router) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	var rawParams json.RawMessage
 	if params != nil {
@@ -71,32 +56,19 @@ func (r *Router) Call(ctx context.Context, method string, params any) (json.RawM
 			rawParams = b
 		}
 	}
-
 	sockPath, err := SocketPath(r.dataDir)
 	if err != nil {
 		return nil, err
 	}
-
-	deadline := time.Now().Add(r.retryTimeout)
-	backoff := 20 * time.Millisecond
-
+	deadline, backoff := time.Now().Add(r.retryTimeout), 20*time.Millisecond
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-
-		// 1. Prefer live GUI over Unix domain socket when available.
-		res, dialUnavailable, callErr := callViaSocket(ctx, sockPath, method, rawParams)
-		if !dialUnavailable {
+		if res, unavailable, callErr := callViaSocket(ctx, sockPath, method, rawParams); !unavailable {
 			return res, callErr
 		}
-
-		// 2. Fall back to short-lived direct backend access when GUI is not running.
-		app, openErr := backend.Open(ctx, backend.Options{
-			DataDir:          r.dataDir,
-			DisableScheduler: true,
-			Now:              r.now,
-		})
+		app, openErr := backend.Open(ctx, backend.Options{DataDir: r.dataDir, DisableScheduler: true, Now: r.now})
 		if openErr == nil {
 			val, execErr := NewHandler(app, nil).Call(ctx, method, rawParams)
 			closeErr := app.Close()
@@ -106,15 +78,8 @@ func (r *Router) Call(ctx context.Context, method string, params any) (json.RawM
 			if closeErr != nil {
 				return nil, closeErr
 			}
-			b, mErr := json.Marshal(val)
-			if mErr != nil {
-				return nil, mErr
-			}
-			return b, nil
+			return json.Marshal(val)
 		}
-
-		// 3. If .aion.lock is transiently held (e.g. GUI starting up or another
-		// concurrent MCP call executing a short write), retry with bounded backoff.
 		if !isLockBusyError(openErr) || time.Now().After(deadline) {
 			return nil, openErr
 		}
@@ -123,47 +88,31 @@ func (r *Router) Call(ctx context.Context, method string, params any) (json.RawM
 			return nil, ctx.Err()
 		case <-time.After(backoff):
 		}
-		if backoff < 150*time.Millisecond {
-			backoff *= 2
-		}
+		backoff = min(backoff*2, 150*time.Millisecond)
 	}
 }
 
 func callViaSocket(ctx context.Context, sockPath, method string, rawParams json.RawMessage) (json.RawMessage, bool, error) {
 	if err := validateSocketPath(sockPath); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, true, nil
-		}
-		return nil, false, err
+		return nil, errors.Is(err, os.ErrNotExist), err
 	}
-	dialer := net.Dialer{Timeout: 500 * time.Millisecond}
-	conn, err := dialer.DialContext(ctx, "unix", sockPath)
+	conn, err := (&net.Dialer{Timeout: 500 * time.Millisecond}).DialContext(ctx, "unix", sockPath)
 	if err != nil {
-		if isSocketUnavailable(err) {
-			return nil, true, nil
-		}
-		return nil, false, err
+		return nil, isSocketUnavailable(err), err
 	}
 	defer conn.Close()
-
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	} else {
 		_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	}
-
 	reqBytes, err := json.Marshal(rpcRequest{Method: method, Params: rawParams})
 	if err != nil {
 		return nil, false, err
 	}
-	reqBytes = append(reqBytes, '\n')
-	if _, err := conn.Write(reqBytes); err != nil {
+	if _, err := conn.Write(append(reqBytes, '\n')); err != nil {
 		return nil, false, err
 	}
-
-	// Response size follows the query result, not the request limit. Drain the
-	// newline-delimited frame before unmarshaling so slow JSON decoding never
-	// stalls the server socket write, while still rejecting truncated JSON.
 	line, err := bufio.NewReaderSize(conn, 64*1024).ReadBytes('\n')
 	if err != nil && (!errors.Is(err, io.EOF) || len(line) == 0) {
 		return nil, false, fmt.Errorf("decode ipc response: %w", err)

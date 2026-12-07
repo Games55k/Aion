@@ -13,24 +13,23 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-func readWindowsUserPath(env integrationEnv) (value string, expand bool, exists bool, err error) {
+func readWindowsUserPath(env integrationEnv) (string, bool, bool, error) {
 	if env.winPathRead != nil {
 		return env.winPathRead()
 	}
 	k, err := registry.OpenKey(registry.CURRENT_USER, `Environment`, registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", true, false, nil
+	}
 	if err != nil {
-		if errors.Is(err, registry.ErrNotExist) {
-			return "", true, false, nil
-		}
 		return "", false, false, err
 	}
 	defer k.Close()
-
 	val, valType, err := k.GetStringValue("Path")
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", true, false, nil
+	}
 	if err != nil {
-		if errors.Is(err, registry.ErrNotExist) {
-			return "", true, false, nil
-		}
 		return "", false, false, err
 	}
 	return val, valType == registry.EXPAND_SZ, true, nil
@@ -45,41 +44,26 @@ func writeWindowsUserPath(env integrationEnv, value string, expand bool) error {
 		return err
 	}
 	defer k.Close()
-
 	if expand {
-		if err := k.SetExpandStringValue("Path", value); err != nil {
-			return err
-		}
+		err = k.SetExpandStringValue("Path", value)
 	} else {
-		if err := k.SetStringValue("Path", value); err != nil {
-			return err
-		}
+		err = k.SetStringValue("Path", value)
+	}
+	if err != nil {
+		return err
 	}
 	broadcastWindowsEnvironmentChange()
 	return nil
 }
 
 func broadcastWindowsEnvironmentChange() {
-	user32 := windows.NewLazySystemDLL("user32.dll")
-	proc := user32.NewProc("SendMessageTimeoutW")
 	envName, err := windows.UTF16PtrFromString("Environment")
 	if err != nil {
 		return
 	}
-	const (
-		hwndBroadcast   = uintptr(0xffff)
-		wmSettingChange = uintptr(0x001A)
-		smtoAbortIfHung = uintptr(0x0002)
-	)
 	var result uintptr
-	_, _, _ = proc.Call(
-		hwndBroadcast,
-		wmSettingChange,
-		0,
-		uintptr(unsafe.Pointer(envName)),
-		smtoAbortIfHung,
-		1000,
-		uintptr(unsafe.Pointer(&result)),
+	_, _, _ = windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageTimeoutW").Call(
+		0xffff, 0x001A, 0, uintptr(unsafe.Pointer(envName)), 0x0002, 1000, uintptr(unsafe.Pointer(&result)),
 	)
 }
 
@@ -87,82 +71,60 @@ func expandWindowsUserPath(env integrationEnv, value string, expand bool) string
 	if !expand || value == "" {
 		return value
 	}
+	fn := registry.ExpandString
 	if env.winExpand != nil {
-		if expanded, err := env.winExpand(value); err == nil {
-			return expanded
-		}
-		return value
+		fn = env.winExpand
 	}
-	if expanded, err := registry.ExpandString(value); err == nil {
+	if expanded, err := fn(value); err == nil {
 		return expanded
 	}
 	return value
 }
 
-func probeLocalCLI(env integrationEnv, info MCPCapability) IntegrationState {
+func cliWindowsState(env integrationEnv, info MCPCapability) (IntegrationState, string, error) {
 	wantExe, _, err := resolvedMCPCommandAndArgs(info)
 	if err != nil {
-		return IntegrationState{
-			Target: IntegrationCLI,
-			Status: IntegrationStatusError,
-			Detail: err.Error(),
-		}
+		st, _ := IntegrationState{Target: IntegrationCLI}.withErr(err)
+		return st, "", err
 	}
 	binDir := filepath.Dir(wantExe)
-	state := IntegrationState{
-		Target:      IntegrationCLI,
-		ConfigPath:  binDir,
-		DisplayPath: "用户 PATH · " + shortIntegrationPath(binDir, env),
+	return IntegrationState{Target: IntegrationCLI, ConfigPath: binDir, DisplayPath: "用户 PATH · " + shortIntegrationPath(binDir, env)}, binDir, nil
+}
+
+func probeLocalCLI(env integrationEnv, info MCPCapability) IntegrationState {
+	st, binDir, err := cliWindowsState(env, info)
+	if err != nil {
+		return st
 	}
 	pathVal, expand, _, err := readWindowsUserPath(env)
 	if err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = fmt.Sprintf("读取用户 PATH 失败: %v", err)
-		return state
+		st, _ = st.withErr(fmt.Errorf("读取用户 PATH 失败: %w", err))
+		return st
 	}
-	checkVal := expandWindowsUserPath(env, pathVal, expand)
-	if windowsPathContainsDir(checkVal, binDir) || windowsPathContainsDir(pathVal, binDir) {
-		state.Status = IntegrationStatusConfigured
-		return state
+	if windowsPathContainsDir(expandWindowsUserPath(env, pathVal, expand), binDir) || windowsPathContainsDir(pathVal, binDir) {
+		st.Status = IntegrationStatusConfigured
+		return st
 	}
-	state.Status = IntegrationStatusUnconfigured
-	return state
+	st.Status = IntegrationStatusUnconfigured
+	return st
 }
 
 func applyLocalCLI(env integrationEnv, info MCPCapability) (IntegrationState, error) {
-	wantExe, _, err := resolvedMCPCommandAndArgs(info)
+	st, binDir, err := cliWindowsState(env, info)
 	if err != nil {
-		return IntegrationState{
-			Target: IntegrationCLI,
-			Status: IntegrationStatusError,
-			Detail: err.Error(),
-		}, err
-	}
-	binDir := filepath.Dir(wantExe)
-	state := IntegrationState{
-		Target:      IntegrationCLI,
-		ConfigPath:  binDir,
-		DisplayPath: "用户 PATH · " + shortIntegrationPath(binDir, env),
+		return st, err
 	}
 	pathVal, expand, exists, err := readWindowsUserPath(env)
 	if err != nil {
-		err = fmt.Errorf("读取用户 PATH 失败: %w", err)
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state, err
+		return st.withErr(fmt.Errorf("读取用户 PATH 失败: %w", err))
 	}
 	if !exists {
 		expand = false
 	}
-	checkVal := expandWindowsUserPath(env, pathVal, expand)
-	if !windowsPathContainsDir(checkVal, binDir) {
-		updated, changed := mergeWindowsUserPath(pathVal, binDir)
-		if changed {
+	if !windowsPathContainsDir(expandWindowsUserPath(env, pathVal, expand), binDir) {
+		if updated, changed := mergeWindowsUserPath(pathVal, binDir); changed {
 			if err := writeWindowsUserPath(env, updated, expand); err != nil {
-				err = fmt.Errorf("更新用户 PATH 失败: %w", err)
-				state.Status = IntegrationStatusError
-				state.Detail = err.Error()
-				return state, err
+				return st.withErr(fmt.Errorf("更新用户 PATH 失败: %w", err))
 			}
 			if env.winPathWrite == nil {
 				if cur := os.Getenv("PATH"); !windowsPathContainsDir(cur, binDir) {
@@ -172,7 +134,6 @@ func applyLocalCLI(env integrationEnv, info MCPCapability) (IntegrationState, er
 			}
 		}
 	}
-	state.Status = IntegrationStatusConfigured
-	state.Detail = ""
-	return state, nil
+	st.Status = IntegrationStatusConfigured
+	return st, nil
 }

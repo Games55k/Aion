@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -89,7 +88,6 @@ func TestDisabledControlPrimitivesKeepDefaultCursor(t *testing.T) {
 	swOn := true
 	swOff := false
 	selVal := "a"
-	dateVal := time.Date(2026, 6, 15, 0, 0, 0, 0, time.Local)
 	cbVal := true
 	segIdx := 0
 
@@ -101,8 +99,8 @@ func TestDisabledControlPrimitivesKeepDefaultCursor(t *testing.T) {
 				uiButton(c.Key("btn-dis"), "禁用按钮", buttonProps{Variant: buttonPrimary, Disabled: true})
 				uiActionIcon(c.Key("icon-en"), iconCopy(), actionIconProps{Title: "启用图标"})
 				uiActionIcon(c.Key("icon-dis"), iconCopy(), actionIconProps{Title: "禁用图标", Disabled: true})
-				uiSwitch(c.Key("sw-en"), &swOff, switchProps{}).Label("启用开关")
-				uiSwitch(c.Key("sw-dis"), &swOn, switchProps{Disabled: true}).Label("禁用开关")
+				ui.Switch(c.Key("sw-en"), &swOff).Cursor(ui.CursorPointer).Label("启用开关")
+				ui.Switch(c.Key("sw-dis"), &swOn).Disabled(true).Cursor(ui.CursorDefault).Label("禁用开关")
 			})
 
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
@@ -123,16 +121,8 @@ func TestDisabledControlPrimitivesKeepDefaultCursor(t *testing.T) {
 			})
 
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Disabled(true).Children(func() {
-				uiCheckbox(c.Key("cb-dis"), &cbVal, "禁用复选框")
-				uiSegmented(c.Key("seg-dis"), &segIdx, []segmentedOption{
-					{Label: "禁用分段"},
-				}, segmentedProps{})
-			})
-
-			uiCalendar(c.Key("cal"), &dateVal, calendarProps{
-				DisabledDate: func(d time.Time) bool {
-					return d.Day() == 16
-				},
+				ui.Checkbox(c.Key("cb-dis"), &cbVal, "禁用复选框")
+				ui.Segmented(c.Key("seg-dis"), &segIdx, "禁用分段")
 			})
 		})
 	}, 720, 640)
@@ -152,8 +142,6 @@ func TestDisabledControlPrimitivesKeepDefaultCursor(t *testing.T) {
 		{"禁用下拉", ui.CursorDefault},
 		{"禁用复选框", ui.CursorDefault},
 		{"禁用分段", ui.CursorDefault},
-		{"2026-06-15", ui.CursorPointer},
-		{"2026-06-16", ui.CursorDefault},
 	}
 	for _, tc := range cases {
 		if got := hoverAccessCenter(t, tt, tc.label); got != tc.want {

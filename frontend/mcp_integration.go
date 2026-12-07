@@ -11,9 +11,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"aion/backend/store"
 )
 
-// IntegrationTarget identifies a supported local AI agent or CLI integration target.
 type IntegrationTarget string
 
 const (
@@ -23,14 +24,8 @@ const (
 	IntegrationCLI         IntegrationTarget = "cli"
 )
 
-var allIntegrationTargets = []IntegrationTarget{
-	IntegrationAntigravity,
-	IntegrationCodex,
-	IntegrationClaudeCode,
-	IntegrationCLI,
-}
+var allIntegrationTargets = []IntegrationTarget{IntegrationAntigravity, IntegrationCodex, IntegrationClaudeCode, IntegrationCLI}
 
-// IntegrationStatus reports whether Aion is configured for a local agent or CLI target.
 type IntegrationStatus string
 
 const (
@@ -41,24 +36,25 @@ const (
 	IntegrationStatusError        IntegrationStatus = "error"
 )
 
-// IntegrationState describes the probed or updated state of a local integration target.
 type IntegrationState struct {
-	Target      IntegrationTarget
-	Status      IntegrationStatus
-	ConfigPath  string
-	DisplayPath string
-	Detail      string
+	Target                          IntegrationTarget
+	Status                          IntegrationStatus
+	ConfigPath, DisplayPath, Detail string
 }
 
-const maxIntegrationConfigBytes = 4 << 20 // 4 MiB safety ceiling for user config files
+func (s IntegrationState) withErr(err error) (IntegrationState, error) {
+	s.Status, s.Detail = IntegrationStatusError, err.Error()
+	return s, err
+}
+
+const maxIntegrationConfigBytes = 4 << 20
 
 type integrationEnv struct {
-	homeDir      string
-	getenv       func(string) string
-	goos         string
-	winPathRead  func() (value string, expand bool, exists bool, err error)
-	winPathWrite func(value string, expand bool) error
-	winExpand    func(string) (string, error)
+	homeDir, goos string
+	getenv        func(string) string
+	winPathRead   func() (value string, expand bool, exists bool, err error)
+	winPathWrite  func(value string, expand bool) error
+	winExpand     func(string) (string, error)
 }
 
 func resolvedMCPCommandAndArgs(info MCPCapability) (string, []string, error) {
@@ -81,92 +77,48 @@ func defaultIntegrationEnv() (integrationEnv, error) {
 	if err != nil || strings.TrimSpace(home) == "" {
 		return integrationEnv{}, fmt.Errorf("无法定位用户主目录: %w", err)
 	}
-	return integrationEnv{
-		homeDir: home,
-		getenv:  os.Getenv,
-		goos:    runtime.GOOS,
-	}, nil
+	return integrationEnv{homeDir: home, getenv: os.Getenv, goos: runtime.GOOS}, nil
 }
 
-// DefaultProbeLocalIntegrations inspects Antigravity, Codex, Claude Code, and local CLI status on the host.
 func DefaultProbeLocalIntegrations(info MCPCapability) []IntegrationState {
 	env, err := defaultIntegrationEnv()
 	if err != nil {
-		out := make([]IntegrationState, 0, len(allIntegrationTargets))
-		for _, target := range allIntegrationTargets {
-			out = append(out, IntegrationState{
-				Target: target,
-				Status: IntegrationStatusError,
-				Detail: err.Error(),
-			})
+		out := make([]IntegrationState, len(allIntegrationTargets))
+		for i, target := range allIntegrationTargets {
+			out[i] = IntegrationState{Target: target, Status: IntegrationStatusError, Detail: err.Error()}
 		}
 		return out
 	}
 	return probeLocalIntegrations(env, info)
 }
 
-// DefaultApplyLocalIntegration writes or updates the configuration for a single local target on the host.
 func DefaultApplyLocalIntegration(target IntegrationTarget, info MCPCapability) (IntegrationState, error) {
 	env, err := defaultIntegrationEnv()
 	if err != nil {
-		return IntegrationState{
-			Target: target,
-			Status: IntegrationStatusError,
-			Detail: err.Error(),
-		}, err
+		return IntegrationState{Target: target}.withErr(err)
 	}
 	return applyLocalIntegration(env, target, info)
 }
 
 func probeLocalIntegrations(env integrationEnv, info MCPCapability) []IntegrationState {
-	out := make([]IntegrationState, 0, len(allIntegrationTargets))
-	for _, target := range allIntegrationTargets {
-		out = append(out, probeLocalIntegration(env, target, info))
+	out := make([]IntegrationState, len(allIntegrationTargets))
+	for i, target := range allIntegrationTargets {
+		out[i] = probeLocalIntegration(env, target, info)
 	}
 	return out
 }
 
-func probeLocalIntegration(env integrationEnv, target IntegrationTarget, info MCPCapability) IntegrationState {
-	switch target {
-	case IntegrationAntigravity:
-		return probeJSONAgentIntegration(env, target, antigravityConfigPath(env), info)
-	case IntegrationClaudeCode:
-		path, err := claudeCodeConfigPath(env)
-		if err != nil {
-			return IntegrationState{Target: target, Status: IntegrationStatusError, Detail: err.Error()}
-		}
-		return probeJSONAgentIntegration(env, target, path, info)
-	case IntegrationCodex:
-		return probeCodexIntegration(env, info)
-	case IntegrationCLI:
-		return probeLocalCLI(env, info)
-	default:
-		return IntegrationState{
-			Target: target,
-			Status: IntegrationStatusError,
-			Detail: fmt.Sprintf("不支持的接入目标: %s", target),
+func envConfigPath(env integrationEnv, envVar, fileName string, defaultParts ...string) (string, error) {
+	if env.getenv != nil {
+		if custom := strings.TrimSpace(env.getenv(envVar)); custom != "" {
+			dir := expandHomePrefix(custom, env.homeDir)
+			if !filepath.IsAbs(dir) {
+				return "", fmt.Errorf("环境变量 %s 不是绝对路径: %s", envVar, custom)
+			}
+			return filepath.Join(dir, fileName), nil
 		}
 	}
-}
-
-func applyLocalIntegration(env integrationEnv, target IntegrationTarget, info MCPCapability) (IntegrationState, error) {
-	switch target {
-	case IntegrationAntigravity:
-		return applyJSONAgentIntegration(env, target, antigravityConfigPath(env), info, false)
-	case IntegrationClaudeCode:
-		path, err := claudeCodeConfigPath(env)
-		if err != nil {
-			return IntegrationState{Target: target, Status: IntegrationStatusError, Detail: err.Error()}, err
-		}
-		return applyJSONAgentIntegration(env, target, path, info, true)
-	case IntegrationCodex:
-		return applyCodexIntegration(env, info)
-	case IntegrationCLI:
-		return applyLocalCLI(env, info)
-	default:
-		err := fmt.Errorf("不支持的接入目标: %s", target)
-		return IntegrationState{Target: target, Status: IntegrationStatusError, Detail: err.Error()}, err
-	}
+	return filepath.Join(append([]string{env.homeDir}, defaultParts...)...), nil
 }
 
 func antigravityConfigPath(env integrationEnv) string {
@@ -179,30 +131,84 @@ func antigravityConfigPath(env integrationEnv) string {
 	return primary
 }
 
-func codexConfigPath(env integrationEnv) (string, error) {
-	if env.getenv != nil {
-		if custom := strings.TrimSpace(env.getenv("CODEX_HOME")); custom != "" {
-			dir := expandHomePrefix(custom, env.homeDir)
-			if !filepath.IsAbs(dir) {
-				return "", fmt.Errorf("环境变量 CODEX_HOME 不是绝对路径: %s", custom)
-			}
-			return filepath.Join(dir, "config.toml"), nil
-		}
+func targetConfigPath(env integrationEnv, target IntegrationTarget) (string, error) {
+	switch target {
+	case IntegrationAntigravity:
+		return antigravityConfigPath(env), nil
+	case IntegrationCodex:
+		return envConfigPath(env, "CODEX_HOME", "config.toml", ".codex", "config.toml")
+	case IntegrationClaudeCode:
+		return envConfigPath(env, "CLAUDE_CONFIG_DIR", ".claude.json", ".claude.json")
+	default:
+		return "", fmt.Errorf("不支持的接入目标: %s", target)
 	}
-	return filepath.Join(env.homeDir, ".codex", "config.toml"), nil
 }
 
-func claudeCodeConfigPath(env integrationEnv) (string, error) {
-	if env.getenv != nil {
-		if custom := strings.TrimSpace(env.getenv("CLAUDE_CONFIG_DIR")); custom != "" {
-			dir := expandHomePrefix(custom, env.homeDir)
-			if !filepath.IsAbs(dir) {
-				return "", fmt.Errorf("环境变量 CLAUDE_CONFIG_DIR 不是绝对路径: %s", custom)
-			}
-			return filepath.Join(dir, ".claude.json"), nil
-		}
+func prepareIntegrationTarget(env integrationEnv, target IntegrationTarget, info MCPCapability) (IntegrationState, string, []string, []byte, os.FileMode, bool, error) {
+	path, err := targetConfigPath(env, target)
+	if err != nil {
+		st, err := IntegrationState{Target: target}.withErr(err)
+		return st, "", nil, nil, 0, false, err
 	}
-	return filepath.Join(env.homeDir, ".claude.json"), nil
+	st := IntegrationState{Target: target, ConfigPath: path, DisplayPath: shortIntegrationPath(path, env)}
+	wantCmd, wantArgs, err := resolvedMCPCommandAndArgs(info)
+	if err != nil {
+		st, err = st.withErr(err)
+		return st, "", nil, nil, 0, false, err
+	}
+	data, perm, exists, err := readRegularFileBounded(path)
+	if err != nil {
+		st, err = st.withErr(err)
+		return st, "", nil, nil, 0, false, err
+	}
+	return st, wantCmd, wantArgs, data, perm, exists, nil
+}
+
+func probeLocalIntegration(env integrationEnv, target IntegrationTarget, info MCPCapability) IntegrationState {
+	if target == IntegrationCLI {
+		return probeLocalCLI(env, info)
+	}
+	st, wantCmd, wantArgs, data, _, exists, err := prepareIntegrationTarget(env, target, info)
+	if err != nil {
+		return st
+	}
+	if !exists {
+		st.Status = IntegrationStatusUnconfigured
+		return st
+	}
+	if target == IntegrationCodex {
+		st.Status, st.Detail = probeCodexTOML(data, wantCmd, wantArgs)
+	} else {
+		st.Status, st.Detail = probeMCPJSON(data, wantCmd, wantArgs)
+	}
+	return st
+}
+
+func applyLocalIntegration(env integrationEnv, target IntegrationTarget, info MCPCapability) (IntegrationState, error) {
+	if target == IntegrationCLI {
+		return applyLocalCLI(env, info)
+	}
+	st, wantCmd, wantArgs, data, perm, exists, err := prepareIntegrationTarget(env, target, info)
+	if err != nil {
+		return st, err
+	}
+	if !exists {
+		perm = 0600
+	}
+	var updated []byte
+	if target == IntegrationCodex {
+		updated, err = upsertCodexTOML(data, wantCmd, wantArgs)
+	} else {
+		updated, err = upsertMCPJSON(data, wantCmd, wantArgs, target == IntegrationClaudeCode)
+	}
+	if err != nil {
+		return st.withErr(err)
+	}
+	if err := writeFileAtomicRegular(st.ConfigPath, updated, perm); err != nil {
+		return st.withErr(err)
+	}
+	st.Status = IntegrationStatusConfigured
+	return st, nil
 }
 
 func expandHomePrefix(path, homeDir string) string {
@@ -215,315 +221,119 @@ func expandHomePrefix(path, homeDir string) string {
 	return filepath.Clean(path)
 }
 
-func pathExistsLstat(path string) bool {
-	_, err := os.Lstat(path)
-	return err == nil
-}
+func pathExistsLstat(path string) bool { _, err := os.Lstat(path); return err == nil }
 
 func shortIntegrationPath(path string, env integrationEnv) string {
-	clean := filepath.Clean(path)
+	clean, home := filepath.Clean(path), filepath.Clean(env.homeDir)
 	if env.homeDir == "" {
 		return clean
 	}
-	home := filepath.Clean(env.homeDir)
 	if clean == home {
-		if env.goos == "windows" {
-			return "%USERPROFILE%"
-		}
-		return "~"
+		return pick(env.goos == "windows", "%USERPROFILE%", "~")
 	}
 	prefix := home + string(filepath.Separator)
 	if env.goos == "windows" {
-		if len(clean) > len(prefix) && strings.EqualFold(clean[:len(prefix)], prefix) {
-			return `%USERPROFILE%\` + clean[len(prefix):]
-		}
-		return clean
+		return pick(len(clean) > len(prefix) && strings.EqualFold(clean[:len(prefix)], prefix), `%USERPROFILE%\`+clean[len(prefix):], clean)
 	}
-	if strings.HasPrefix(clean, prefix) {
-		return "~/" + filepath.ToSlash(clean[len(prefix):])
+	if rest, ok := strings.CutPrefix(clean, prefix); ok {
+		return "~/" + filepath.ToSlash(rest)
 	}
 	return clean
 }
 
-func probeJSONAgentIntegration(env integrationEnv, target IntegrationTarget, path string, info MCPCapability) IntegrationState {
-	state := IntegrationState{
-		Target:      target,
-		ConfigPath:  path,
-		DisplayPath: shortIntegrationPath(path, env),
+func unmarshalJSONObject(raw []byte, label string) (map[string]json.RawMessage, bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return map[string]json.RawMessage{}, false, nil
 	}
-	wantCmd, wantArgs, err := resolvedMCPCommandAndArgs(info)
-	if err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state
+	if trimmed[0] != '{' {
+		return nil, true, fmt.Errorf("%s 不是 JSON 对象", label)
 	}
-	data, _, exists, err := readRegularFileBounded(path)
-	if err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state
+	out := make(map[string]json.RawMessage)
+	if err := json.Unmarshal(trimmed, &out); err != nil {
+		return nil, true, fmt.Errorf("%s 解析失败: %w", label, err)
 	}
-	if !exists {
-		state.Status = IntegrationStatusUnconfigured
-		return state
-	}
-	state.Status, state.Detail = probeMCPJSON(data, wantCmd, wantArgs)
-	return state
+	return out, true, nil
 }
 
-func applyJSONAgentIntegration(env integrationEnv, target IntegrationTarget, path string, info MCPCapability, includeStdioType bool) (IntegrationState, error) {
-	state := IntegrationState{
-		Target:      target,
-		ConfigPath:  path,
-		DisplayPath: shortIntegrationPath(path, env),
+func probeStdioMCPFields(disabled, hasURL bool, transport, cmd string, args []string, wantCmd string, wantArgs []string) (IntegrationStatus, string) {
+	switch {
+	case disabled:
+		return IntegrationStatusOutdated, "当前配置已禁用"
+	case hasURL:
+		return IntegrationStatusOutdated, "当前为远程 URL 配置，需更新为本地 stdio"
+	case transport != "" && transport != "stdio":
+		return IntegrationStatusOutdated, "当前传输方式不是 stdio"
+	case cmd == wantCmd && slices.Equal(args, wantArgs):
+		return IntegrationStatusConfigured, ""
+	case cmd != "" && cmd != wantCmd:
+		return IntegrationStatusOutdated, "当前指向 " + cmd
+	default:
+		return IntegrationStatusOutdated, "当前指向其他实例或数据目录"
 	}
-	wantCmd, wantArgs, err := resolvedMCPCommandAndArgs(info)
-	if err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state, err
-	}
-	data, perm, exists, err := readRegularFileBounded(path)
-	if err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state, err
-	}
-	if !exists {
-		perm = 0600
-	}
-	updated, err := upsertMCPJSON(data, wantCmd, wantArgs, includeStdioType)
-	if err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state, err
-	}
-	if err := writeFileAtomicRegular(path, updated, perm); err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state, err
-	}
-	state.Status = IntegrationStatusConfigured
-	state.Detail = ""
-	return state, nil
-}
-
-func probeCodexIntegration(env integrationEnv, info MCPCapability) IntegrationState {
-	path, err := codexConfigPath(env)
-	if err != nil {
-		return IntegrationState{
-			Target: IntegrationCodex,
-			Status: IntegrationStatusError,
-			Detail: err.Error(),
-		}
-	}
-	state := IntegrationState{
-		Target:      IntegrationCodex,
-		ConfigPath:  path,
-		DisplayPath: shortIntegrationPath(path, env),
-	}
-	wantCmd, wantArgs, err := resolvedMCPCommandAndArgs(info)
-	if err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state
-	}
-	data, _, exists, err := readRegularFileBounded(path)
-	if err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state
-	}
-	if !exists {
-		state.Status = IntegrationStatusUnconfigured
-		return state
-	}
-	state.Status, state.Detail = probeCodexTOML(data, wantCmd, wantArgs)
-	return state
-}
-
-func applyCodexIntegration(env integrationEnv, info MCPCapability) (IntegrationState, error) {
-	path, err := codexConfigPath(env)
-	if err != nil {
-		return IntegrationState{
-			Target: IntegrationCodex,
-			Status: IntegrationStatusError,
-			Detail: err.Error(),
-		}, err
-	}
-	state := IntegrationState{
-		Target:      IntegrationCodex,
-		ConfigPath:  path,
-		DisplayPath: shortIntegrationPath(path, env),
-	}
-	wantCmd, wantArgs, err := resolvedMCPCommandAndArgs(info)
-	if err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state, err
-	}
-	data, perm, exists, err := readRegularFileBounded(path)
-	if err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state, err
-	}
-	if !exists {
-		perm = 0600
-	}
-	updated, err := upsertCodexTOML(data, wantCmd, wantArgs)
-	if err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state, err
-	}
-	if err := writeFileAtomicRegular(path, updated, perm); err != nil {
-		state.Status = IntegrationStatusError
-		state.Detail = err.Error()
-		return state, err
-	}
-	state.Status = IntegrationStatusConfigured
-	state.Detail = ""
-	return state, nil
 }
 
 func probeMCPJSON(data []byte, wantCmd string, wantArgs []string) (IntegrationStatus, string) {
-	clean := bytes.TrimSpace(stripUTF8BOM(data))
-	if len(clean) == 0 {
+	root, ok, err := unmarshalJSONObject(stripUTF8BOM(data), "配置文件根节点")
+	if err != nil {
+		return IntegrationStatusError, err.Error()
+	}
+	if !ok {
 		return IntegrationStatusUnconfigured, ""
 	}
-	if clean[0] != '{' {
-		return IntegrationStatusError, "配置文件根节点不是 JSON 对象"
+	servers, ok, err := unmarshalJSONObject(root["mcpServers"], "mcpServers")
+	if err != nil {
+		return IntegrationStatusError, err.Error()
 	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(clean, &root); err != nil {
-		return IntegrationStatusError, fmt.Sprintf("JSON 解析失败: %v", err)
-	}
-	rawServers, ok := root["mcpServers"]
-	if !ok || len(bytes.TrimSpace(rawServers)) == 0 || bytes.Equal(bytes.TrimSpace(rawServers), []byte("null")) {
+	if !ok {
 		return IntegrationStatusUnconfigured, ""
 	}
-	trimmedServers := bytes.TrimSpace(rawServers)
-	if trimmedServers[0] != '{' {
-		return IntegrationStatusError, "mcpServers 字段不是 JSON 对象"
-	}
-	var servers map[string]json.RawMessage
-	if err := json.Unmarshal(trimmedServers, &servers); err != nil {
-		return IntegrationStatusError, fmt.Sprintf("mcpServers 解析失败: %v", err)
-	}
-	rawAion, ok := servers["aion"]
-	if !ok || len(bytes.TrimSpace(rawAion)) == 0 || bytes.Equal(bytes.TrimSpace(rawAion), []byte("null")) {
+	rawAion := bytes.TrimSpace(servers["aion"])
+	if len(rawAion) == 0 || bytes.Equal(rawAion, []byte("null")) {
 		return IntegrationStatusUnconfigured, ""
 	}
-	trimmedAion := bytes.TrimSpace(rawAion)
-	if trimmedAion[0] != '{' {
+	if rawAion[0] != '{' {
 		return IntegrationStatusError, "mcpServers.aion 不是 JSON 对象"
 	}
-	var entry struct {
-		Type      string   `json:"type"`
-		Command   string   `json:"command"`
-		Args      []string `json:"args"`
-		URL       string   `json:"url"`
-		ServerURL string   `json:"serverUrl"`
-		Disabled  bool     `json:"disabled"`
+	var e struct {
+		Type, Command, URL, ServerURL string
+		Args                          []string
+		Disabled                      bool
 	}
-	if err := json.Unmarshal(trimmedAion, &entry); err != nil {
+	if err := json.Unmarshal(rawAion, &e); err != nil {
 		return IntegrationStatusError, fmt.Sprintf("mcpServers.aion 解析失败: %v", err)
 	}
-	if entry.Disabled {
-		return IntegrationStatusOutdated, "当前配置已禁用"
-	}
-	if strings.TrimSpace(entry.URL) != "" || strings.TrimSpace(entry.ServerURL) != "" {
-		return IntegrationStatusOutdated, "当前为远程 URL 配置，需更新为本地 stdio"
-	}
-	if entry.Type != "" && entry.Type != "stdio" {
-		return IntegrationStatusOutdated, "当前传输方式不是 stdio"
-	}
-	if entry.Command == wantCmd && slices.Equal(entry.Args, wantArgs) {
-		return IntegrationStatusConfigured, ""
-	}
-	if entry.Command != "" && entry.Command != wantCmd {
-		return IntegrationStatusOutdated, "当前指向 " + entry.Command
-	}
-	return IntegrationStatusOutdated, "当前指向其他实例或数据目录"
+	return probeStdioMCPFields(e.Disabled, strings.TrimSpace(e.URL) != "" || strings.TrimSpace(e.ServerURL) != "", e.Type, e.Command, e.Args, wantCmd, wantArgs)
 }
 
 func upsertMCPJSON(data []byte, wantCmd string, wantArgs []string, includeStdioType bool) ([]byte, error) {
-	clean := bytes.TrimSpace(stripUTF8BOM(data))
-	root := make(map[string]json.RawMessage)
-	if len(clean) > 0 {
-		if clean[0] != '{' {
-			return nil, errors.New("配置文件根节点不是 JSON 对象，未自动覆盖")
-		}
-		if err := json.Unmarshal(clean, &root); err != nil {
-			return nil, fmt.Errorf("现有 JSON 配置解析失败，未自动覆盖: %w", err)
-		}
+	root, _, err := unmarshalJSONObject(stripUTF8BOM(data), "配置文件根节点")
+	if err != nil {
+		return nil, err
 	}
-
-	servers := make(map[string]json.RawMessage)
-	if rawServers, ok := root["mcpServers"]; ok {
-		trimmed := bytes.TrimSpace(rawServers)
-		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
-			if trimmed[0] != '{' {
-				return nil, errors.New("现有配置中的 mcpServers 不是 JSON 对象，未自动覆盖")
-			}
-			if err := json.Unmarshal(trimmed, &servers); err != nil {
-				return nil, fmt.Errorf("现有 mcpServers 解析失败，未自动覆盖: %w", err)
-			}
-		}
+	servers, _, err := unmarshalJSONObject(root["mcpServers"], "mcpServers")
+	if err != nil {
+		return nil, err
 	}
-
-	aionObj := make(map[string]json.RawMessage)
-	if rawAion, ok := servers["aion"]; ok {
-		trimmed := bytes.TrimSpace(rawAion)
-		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
-			if trimmed[0] != '{' {
-				return nil, errors.New("现有配置中的 mcpServers.aion 不是 JSON 对象，未自动覆盖")
-			}
-			if err := json.Unmarshal(trimmed, &aionObj); err != nil {
-				return nil, fmt.Errorf("现有 mcpServers.aion 解析失败，未自动覆盖: %w", err)
-			}
-		}
+	aionObj, _, err := unmarshalJSONObject(servers["aion"], "mcpServers.aion")
+	if err != nil {
+		return nil, err
 	}
-	delete(aionObj, "url")
-	delete(aionObj, "serverUrl")
-	delete(aionObj, "disabled")
+	for _, k := range []string{"url", "serverUrl", "disabled", "type"} {
+		delete(aionObj, k)
+	}
 	if includeStdioType {
-		typeRaw, _ := json.Marshal("stdio")
-		aionObj["type"] = typeRaw
-	} else {
-		delete(aionObj, "type")
+		aionObj["type"] = json.RawMessage(`"stdio"`)
 	}
-
-	cmdRaw, err := json.Marshal(wantCmd)
-	if err != nil {
-		return nil, err
-	}
-	argsRaw, err := json.Marshal(wantArgs)
-	if err != nil {
-		return nil, err
-	}
-	aionObj["command"] = cmdRaw
-	aionObj["args"] = argsRaw
-
-	aionBytes, err := json.Marshal(aionObj)
-	if err != nil {
-		return nil, err
-	}
-	servers["aion"] = aionBytes
-
-	serversBytes, err := json.Marshal(servers)
-	if err != nil {
-		return nil, err
-	}
-	root["mcpServers"] = serversBytes
-
+	aionObj["command"], _ = json.Marshal(wantCmd)
+	aionObj["args"], _ = json.Marshal(wantArgs)
+	servers["aion"], _ = json.Marshal(aionObj)
+	root["mcpServers"], _ = json.Marshal(servers)
 	out, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
 		return nil, err
 	}
 	out = append(out, '\n')
-
 	if st, detail := probeMCPJSON(out, wantCmd, wantArgs); st != IntegrationStatusConfigured {
 		return nil, fmt.Errorf("更新后的 JSON 配置自检失败: %s", detail)
 	}
@@ -532,10 +342,10 @@ func upsertMCPJSON(data []byte, wantCmd string, wantArgs []string, includeStdioT
 
 func readRegularFileBounded(path string) ([]byte, os.FileMode, bool, error) {
 	linfo, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, false, nil
+	}
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, 0, false, nil
-		}
 		return nil, 0, false, err
 	}
 	if !linfo.Mode().IsRegular() {
@@ -544,17 +354,12 @@ func readRegularFileBounded(path string) ([]byte, os.FileMode, bool, error) {
 	if linfo.Size() > maxIntegrationConfigBytes {
 		return nil, 0, true, errors.New("目标配置文件超过 4 MiB 上限，为安全起见未自动修改")
 	}
-	f, err := os.Open(path)
+	f, err := store.OpenRegular(path)
 	if err != nil {
 		return nil, 0, true, err
 	}
 	defer f.Close()
-
-	finfo, err := f.Stat()
-	if err != nil {
-		return nil, 0, true, err
-	}
-	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+	if finfo, err := f.Stat(); err != nil || !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
 		return nil, 0, true, errors.New("读取期间目标配置文件发生变化或不再是普通文件，已取消")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxIntegrationConfigBytes+1))
@@ -568,6 +373,11 @@ func readRegularFileBounded(path string) ([]byte, os.FileMode, bool, error) {
 }
 
 func writeFileAtomicRegular(path string, data []byte, perm os.FileMode) error {
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return errors.New("目标配置文件不是普通文件（例如符号链接或目录），为安全起见未自动覆盖")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if perm == 0 {
 		perm = 0600
 	}
@@ -575,68 +385,17 @@ func writeFileAtomicRegular(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("创建配置目录失败: %w", err)
 	}
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() {
-			return errors.New("目标配置文件不是普通文件（例如符号链接或目录），为安全起见未自动覆盖")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	if err := store.AtomicWriteFile(dir, ".aion-mcp-*.tmp", path, data); err != nil {
 		return err
 	}
-
-	tmp, err := os.CreateTemp(dir, ".aion-mcp-*.tmp")
-	if err != nil {
-		return fmt.Errorf("创建临时配置文件失败: %w", err)
-	}
-	tmpPath := tmp.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
 	if runtime.GOOS != "windows" {
-		if err := tmp.Chmod(perm); err != nil {
-			_ = tmp.Close()
-			return fmt.Errorf("设置配置文件权限失败: %w", err)
-		}
+		_ = os.Chmod(path, perm)
 	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("写入临时配置文件失败: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("落盘临时配置文件失败: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("关闭临时配置文件失败: %w", err)
-	}
-
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() {
-			return errors.New("提交前检测到目标配置文件不再是普通文件，已取消覆盖")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-
-	if err := os.Rename(tmpPath, path); err != nil {
-		return fmt.Errorf("替换配置文件失败: %w", err)
-	}
-	committed = true
 	return nil
 }
 
 func normalizeWindowsPathEntry(entry string) string {
-	s := strings.TrimSpace(entry)
-	s = strings.Trim(s, `"`)
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
-	s = strings.ReplaceAll(s, "/", `\`)
-	// Preserve drive root like `C:\`, strip trailing backslashes from regular directories.
+	s := strings.ReplaceAll(strings.TrimSpace(strings.Trim(strings.TrimSpace(entry), `"`)), "/", `\`)
 	for len(s) > 3 && strings.HasSuffix(s, `\`) {
 		s = strings.TrimSuffix(s, `\`)
 	}
@@ -645,28 +404,16 @@ func normalizeWindowsPathEntry(entry string) string {
 
 func windowsPathContainsDir(pathEnv, dir string) bool {
 	want := normalizeWindowsPathEntry(dir)
-	if want == "" {
-		return false
-	}
-	for _, part := range strings.Split(pathEnv, ";") {
-		if strings.EqualFold(normalizeWindowsPathEntry(part), want) {
-			return true
-		}
-	}
-	return false
+	return want != "" && slices.ContainsFunc(strings.Split(pathEnv, ";"), func(p string) bool { return strings.EqualFold(normalizeWindowsPathEntry(p), want) })
 }
 
 func mergeWindowsUserPath(existing, dir string) (string, bool) {
 	want := normalizeWindowsPathEntry(dir)
-	if want == "" {
+	if want == "" || windowsPathContainsDir(existing, want) {
 		return existing, false
 	}
-	if windowsPathContainsDir(existing, want) {
-		return existing, false
+	if trimmed := strings.TrimSpace(strings.Trim(existing, ";")); trimmed != "" {
+		return want + ";" + trimmed, true
 	}
-	trimmed := strings.Trim(existing, ";")
-	if strings.TrimSpace(trimmed) == "" {
-		return want, true
-	}
-	return want + ";" + trimmed, true
+	return want, true
 }

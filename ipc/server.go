@@ -13,22 +13,23 @@ import (
 	"time"
 )
 
-const maxMessageBytes = 8 * 1024 * 1024 // 8 MiB per local RPC request
+const (
+	maxMessageBytes         = 8 * 1024 * 1024
+	serverReadTimeout       = 30 * time.Second
+	serverWriteTimeout      = 30 * time.Second
+	serverErrorWriteTimeout = 5 * time.Second
+)
 
-// Server exposes a Handler on a local Unix domain socket owned by the running GUI process.
 type Server struct {
 	socketPath string
 	ln         net.Listener
 	handler    *Handler
-
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
-	once   sync.Once
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	once       sync.Once
 }
 
-// StartServer listens on the Unix domain socket for dataDir.
-// Callers must already hold the data directory's .aion.lock (via backend.Open).
 func StartServer(dataDir string, handler *Handler) (*Server, error) {
 	if handler == nil {
 		return nil, errors.New("ipc handler is required")
@@ -40,8 +41,6 @@ func StartServer(dataDir string, handler *Handler) (*Server, error) {
 	if err := validateSocketPath(sockPath); err != nil {
 		return nil, err
 	}
-	// Because the caller already owns .aion.lock, any existing socket file for this
-	// dataDir is stale from a previous crashed process and safe to remove.
 	if _, err := os.Lstat(sockPath); err == nil {
 		if err := os.Remove(sockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("remove stale socket: %w", err)
@@ -56,21 +55,13 @@ func StartServer(dataDir string, handler *Handler) (*Server, error) {
 		_ = os.Remove(sockPath)
 		return nil, fmt.Errorf("chmod unix socket: %w", err)
 	}
-
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{
-		socketPath: sockPath,
-		ln:         ln,
-		handler:    handler,
-		ctx:        ctx,
-		cancel:     cancel,
-	}
+	s := &Server{socketPath: sockPath, ln: ln, handler: handler, ctx: ctx, cancel: cancel}
 	s.wg.Add(1)
 	go s.acceptLoop()
 	return s, nil
 }
 
-// SocketPath returns the active Unix domain socket path.
 func (s *Server) SocketPath() string {
 	if s == nil {
 		return ""
@@ -89,38 +80,21 @@ func (s *Server) acceptLoop() {
 			continue
 		}
 		s.wg.Add(1)
-		go func(c net.Conn) {
-			defer s.wg.Done()
-			s.serveConn(c)
-		}(conn)
+		go func(c net.Conn) { defer s.wg.Done(); s.serveConn(c) }(conn)
 	}
 }
-
-const (
-	serverReadTimeout       = 30 * time.Second
-	serverWriteTimeout      = 30 * time.Second
-	serverErrorWriteTimeout = 5 * time.Second
-)
 
 func encodeRPCResponseLine(res any, callErr error) []byte {
 	var rpcErr *RPCError
 	if callErr != nil {
 		rpcErr = encodeError(callErr)
+	} else if payload, err := json.Marshal(res); err != nil {
+		rpcErr = &RPCError{Code: ErrCodeInternal, Message: err.Error()}
 	} else {
-		payload, mErr := json.Marshal(res)
-		if mErr != nil {
-			rpcErr = &RPCError{Code: ErrCodeInternal, Message: mErr.Error()}
-		} else {
-			const (
-				prefix = `{"result":`
-				suffix = "}\n"
-			)
-			frame := make([]byte, 0, len(prefix)+len(payload)+len(suffix))
-			frame = append(frame, prefix...)
-			frame = append(frame, payload...)
-			frame = append(frame, suffix...)
-			return frame
-		}
+		frame := make([]byte, 0, len(payload)+12)
+		frame = append(frame, `{"result":`...)
+		frame = append(frame, payload...)
+		return append(frame, "}\n"...)
 	}
 	frame, err := json.Marshal(rpcResponse{Error: rpcErr})
 	if err != nil {
@@ -131,19 +105,16 @@ func encodeRPCResponseLine(res any, callErr error) []byte {
 
 func (s *Server) serveConn(conn net.Conn) {
 	defer conn.Close()
-	stop := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
-	defer stop()
+	defer context.AfterFunc(s.ctx, func() { _ = conn.Close() })()
 	reader := bufio.NewReaderSize(conn, 64*1024)
-
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(serverReadTimeout))
-		line, err := readLineLimited(reader, maxMessageBytes)
+		line, err := ReadLineLimited(reader, maxMessageBytes)
 		if err != nil {
-			if errors.Is(err, io.EOF) || s.ctx.Err() != nil {
-				return
+			if !errors.Is(err, io.EOF) && s.ctx.Err() == nil {
+				_ = conn.SetWriteDeadline(time.Now().Add(serverErrorWriteTimeout))
+				_, _ = conn.Write(encodeRPCResponseLine(nil, &RPCError{Code: ErrCodeInvalid, Message: err.Error()}))
 			}
-			_ = conn.SetWriteDeadline(time.Now().Add(serverErrorWriteTimeout))
-			_, _ = conn.Write(encodeRPCResponseLine(nil, &RPCError{Code: ErrCodeInvalid, Message: err.Error()}))
 			return
 		}
 		if len(line) == 0 {
@@ -156,16 +127,13 @@ func (s *Server) serveConn(conn net.Conn) {
 			return
 		}
 		res, callErr := s.handler.Call(s.ctx, req.Method, req.Params)
-		frame := encodeRPCResponseLine(res, callErr)
 		_ = conn.SetWriteDeadline(time.Now().Add(serverWriteTimeout))
-		if _, err := conn.Write(frame); err != nil {
+		if _, err := conn.Write(encodeRPCResponseLine(res, callErr)); err != nil {
 			return
 		}
 	}
 }
 
-// Close stops accepting new connections, cancels in-flight handlers, waits for
-// active connections to close, and removes the socket file. Repeated calls are safe.
 func (s *Server) Close() error {
 	if s == nil {
 		return nil
@@ -184,7 +152,7 @@ func (s *Server) Close() error {
 	return closeErr
 }
 
-func readLineLimited(r *bufio.Reader, limit int) ([]byte, error) {
+func ReadLineLimited(r *bufio.Reader, limit int) ([]byte, error) {
 	var out []byte
 	for {
 		frag, isPrefix, err := r.ReadLine()

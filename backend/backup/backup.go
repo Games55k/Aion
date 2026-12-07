@@ -20,21 +20,20 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"time"
-	"unicode"
 
 	"aion/backend/model"
 	"aion/backend/store"
 )
 
 const (
-	FormatVersion          = 1
-	MaxEntries             = 10002
-	MaxFileBytes     int64 = 256 << 20
-	MaxTotalBytes    int64 = 2 << 30
-	MaxArchiveBytes  int64 = 3 << 30
-	maxManifestBytes int64 = 2 << 20
+	FormatVersion           = 1
+	MaxEntries              = 10002
+	MaxFileBytes      int64 = 256 << 20
+	MaxTotalBytes     int64 = 2 << 30
+	MaxArchiveBytes   int64 = 3 << 30
+	maxManifestBytes  int64 = 2 << 20
+	backupCopyBufSize       = 64 << 10
 )
 
 type Service struct {
@@ -43,26 +42,19 @@ type Service struct {
 	now             func() time.Time
 }
 
-// Options customizes a Service. The zero value uses the wall clock.
-type Options struct {
-	// Now supplies the clock for schedules, manifests, and rotation order.
-	Now func() time.Time
-}
+type Options struct{ Now func() time.Time }
 
 func New(s *store.Store, options ...Options) *Service {
-	service := &Service{
-		store: s,
-		replaceDatabase: func(ctx context.Context, ex *store.ExclusiveScope, stagedPath string) error {
-			return ex.ReplaceDatabase(ctx, stagedPath)
-		},
-		now: time.Now,
+	svc := &Service{
+		store: s, now: time.Now,
+		replaceDatabase: func(ctx context.Context, ex *store.ExclusiveScope, p string) error { return ex.ReplaceDatabase(ctx, p) },
 	}
 	for _, o := range options {
 		if o.Now != nil {
-			service.now = o.Now
+			svc.now = o.Now
 		}
 	}
-	return service
+	return svc
 }
 
 type RestoreResult struct {
@@ -81,10 +73,8 @@ type manifest struct {
 	Files         []fileRecord `json:"files"`
 }
 type attachment struct {
-	name      string
-	size      int64
-	hash      string
-	mediaType string
+	name, hash, mediaType string
+	size                  int64
 }
 type schemaObject struct{ Kind, Name, Table, SQL string }
 
@@ -99,114 +89,30 @@ func wrapZipErr(err error) error {
 	return err
 }
 
-func safeComponent(s string) bool {
-	return strings.TrimSpace(s) != "" && s != "." && s != ".." && len(s) <= 255 &&
-		!strings.ContainsAny(s, "/\\:") && strings.IndexFunc(s, unicode.IsControl) < 0
-}
 func validEntry(s string) bool {
 	return s == "manifest.json" || s == "database.sqlite" ||
-		(strings.HasPrefix(s, "attachments/") && safeComponent(strings.TrimPrefix(s, "attachments/")))
+		(strings.HasPrefix(s, "attachments/") && store.SafeFileName(strings.TrimPrefix(s, "attachments/")))
 }
+
 func validHash(s string) bool {
 	if len(s) != sha256.Size*2 {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	_, err := hex.DecodeString(s)
+	return err == nil && s == strings.ToLower(s)
 }
 
 func regular(path string) (os.FileInfo, error) {
 	st, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !st.Mode().IsRegular() {
+	if err == nil && !st.Mode().IsRegular() {
 		return nil, invalid("not a regular file: %s", path)
 	}
-	return st, nil
-}
-
-// openRegular rejects symlinks and checks the opened inode against Lstat.
-func openRegular(path string) (*os.File, error) {
-	st, err := regular(path)
-	if err != nil {
-		return nil, err
-	}
-	f, err := openRegularNoFollow(path)
-	if err != nil {
-		return nil, err
-	}
-	opened, err := f.Stat()
-	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(st, opened) {
-		_ = f.Close()
-		return nil, errors.Join(invalid("file changed while opening"), err)
-	}
-	return f, nil
-}
-
-type contextReader struct {
-	ctx context.Context
-	r   io.Reader
-}
-
-func (r contextReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return r.r.Read(p)
-}
-
-const backupCopyBufSize = 64 << 10
-
-var fastFlatePool = sync.Pool{
-	New: func() any {
-		w, err := flate.NewWriter(io.Discard, flate.BestSpeed)
-		if err != nil {
-			return nil
-		}
-		return w
-	},
-}
-
-type pooledFlateWriter struct {
-	w *flate.Writer
-}
-
-func (p *pooledFlateWriter) Write(b []byte) (int, error) {
-	return p.w.Write(b)
-}
-
-func (p *pooledFlateWriter) Close() error {
-	if p.w == nil {
-		return nil
-	}
-	err := p.w.Close()
-	p.w.Reset(io.Discard)
-	fastFlatePool.Put(p.w)
-	p.w = nil
-	return err
-}
-
-func newFastFlateWriter(out io.Writer) (io.WriteCloser, error) {
-	if w, ok := fastFlatePool.Get().(*flate.Writer); ok && w != nil {
-		w.Reset(out)
-		return &pooledFlateWriter{w: w}, nil
-	}
-	w, err := flate.NewWriter(out, flate.BestSpeed)
-	if err != nil {
-		return nil, err
-	}
-	return &pooledFlateWriter{w: w}, nil
+	return st, err
 }
 
 func copyHashBuf(ctx context.Context, dst io.Writer, src io.Reader, limit int64, buf []byte) (int64, string, error) {
 	h := sha256.New()
-	n, err := io.CopyBuffer(io.MultiWriter(dst, h), io.LimitReader(contextReader{ctx, src}, limit+1), buf)
+	n, err := io.CopyBuffer(io.MultiWriter(dst, h), io.LimitReader(store.ContextReader{Ctx: ctx, R: src}, limit+1), buf)
 	if err == nil && n > limit {
 		err = invalid("file exceeds size limit")
 	}
@@ -214,74 +120,49 @@ func copyHashBuf(ctx context.Context, dst io.Writer, src io.Reader, limit int64,
 }
 
 func shouldStoreUncompressed(mediaType string) bool {
-	if i := strings.IndexByte(mediaType, ';'); i >= 0 {
-		mediaType = mediaType[:i]
-	}
-	switch strings.ToLower(strings.TrimSpace(mediaType)) {
-	case "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "image/heic", "image/heif",
-		"video/mp4", "video/quicktime", "video/webm", "video/x-matroska",
-		"audio/mpeg", "audio/mp4", "audio/aac", "audio/ogg", "audio/flac", "audio/webm",
-		"application/zip", "application/gzip", "application/x-gzip", "application/x-7z-compressed",
-		"application/x-rar-compressed", "application/x-bzip2", "application/x-xz", "application/zstd",
-		"application/pdf", "font/woff2":
-		return true
-	default:
+	mt, _, _ := strings.Cut(mediaType, ";")
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	if mt == "image/svg+xml" || mt == "image/bmp" {
 		return false
 	}
+	return strings.HasPrefix(mt, "image/") || strings.HasPrefix(mt, "video/") || strings.HasPrefix(mt, "audio/") ||
+		mt == "application/pdf" || mt == "font/woff2" || strings.Contains(mt, "zip") || strings.Contains(mt, "compressed") || mt == "application/zstd"
 }
 
 func readAttachments(ctx context.Context, db *sql.DB) ([]attachment, error) {
-	rows, err := db.QueryContext(ctx, "SELECT storage_name,size,sha256,media_type FROM attachments ORDER BY storage_name")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []attachment
-	for rows.Next() {
+	out, err := store.QueryRows(ctx, db, "SELECT storage_name,size,sha256,media_type FROM attachments ORDER BY storage_name", func(rows *sql.Rows) (attachment, error) {
 		var a attachment
 		if err := rows.Scan(&a.name, &a.size, &a.hash, &a.mediaType); err != nil {
-			return nil, err
+			return a, err
 		}
-		if !safeComponent(a.name) || a.size < 0 || a.size > MaxFileBytes || !validHash(a.hash) {
-			return nil, invalid("invalid attachment metadata")
+		if !store.SafeFileName(a.name) || a.size < 0 || a.size > MaxFileBytes || !validHash(a.hash) {
+			return a, invalid("invalid attachment metadata")
 		}
-		out = append(out, a)
-		if len(out)+2 > MaxEntries {
-			return nil, invalid("too many attachments")
-		}
+		return a, nil
+	})
+	if err == nil && len(out)+2 > MaxEntries {
+		return nil, invalid("too many attachments")
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 func schema(ctx context.Context, db *sql.DB) ([]schemaObject, error) {
-	rows, err := db.QueryContext(ctx, "SELECT type,name,tbl_name,coalesce(sql,'') FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []schemaObject
-	for rows.Next() {
+	out, err := store.QueryRows(ctx, db, "SELECT type,name,tbl_name,coalesce(sql,'') FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name", func(rows *sql.Rows) (schemaObject, error) {
 		var o schemaObject
-		if err := rows.Scan(&o.Kind, &o.Name, &o.Table, &o.SQL); err != nil {
-			return nil, err
-		}
-		out = append(out, o)
-		if len(out) > 100 {
-			return nil, invalid("too many schema objects")
-		}
+		return o, rows.Scan(&o.Kind, &o.Name, &o.Table, &o.SQL)
+	})
+	if err == nil && len(out) > 100 {
+		return nil, invalid("too many schema objects")
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 func (s *Service) Export(ctx context.Context, destination string) error {
 	return s.export(ctx, destination, false)
 }
-
-// ExportOverwrite publishes a complete archive atomically, protecting managed paths.
 func (s *Service) ExportOverwrite(ctx context.Context, destination string) error {
 	return s.export(ctx, destination, true)
 }
-
 func (s *Service) export(ctx context.Context, destination string, overwrite bool) error {
 	return s.store.BackupOperation(ctx, func(op *store.BackupScope) error {
 		_, err := s.exportSnapshot(ctx, op, destination, "manual", overwrite)
@@ -294,9 +175,6 @@ type exportSnapshot struct {
 	refs []attachment
 }
 
-// snapshotLocked freezes SQL and pins immutable managed attachments with hard
-// links on the same filesystem. GC may unlink live files after this returns;
-// the snapshot remains readable. External in-place edits still fail hash checks.
 func (s *Service) snapshotLocked(ctx context.Context, db *sql.DB) (*exportSnapshot, error) {
 	dir, err := os.MkdirTemp(s.store.Root(), ".backup-export-*")
 	if err != nil {
@@ -326,20 +204,17 @@ func (s *Service) snapshotLocked(ctx context.Context, db *sql.DB) (*exportSnapsh
 		if err = ctx.Err(); err != nil {
 			return nil, err
 		}
-		source := filepath.Join(s.store.AttachmentsDir(), a.name)
+		source, target := filepath.Join(s.store.AttachmentsDir(), a.name), filepath.Join(dir, "attachments", a.name)
 		info, err := regular(source)
 		if err != nil {
 			return nil, err
 		}
-		target := filepath.Join(dir, "attachments", a.name)
 		if err = os.Link(source, target); err != nil {
 			return nil, err
 		}
-		pinned, err := regular(target)
-		if err != nil {
+		if pinned, err := regular(target); err != nil {
 			return nil, err
-		}
-		if !os.SameFile(info, pinned) {
+		} else if !os.SameFile(info, pinned) {
 			return nil, invalid("attachment changed while pinning")
 		}
 	}
@@ -347,33 +222,29 @@ func (s *Service) snapshotLocked(ctx context.Context, db *sql.DB) (*exportSnapsh
 	return &exportSnapshot{dir: dir, refs: refs}, nil
 }
 
-// exportSnapshot releases Store before compression, hashing, and publication.
-// Requiring *store.BackupScope guarantees restores and ownership rotation cannot race.
 func (s *Service) exportSnapshot(ctx context.Context, op *store.BackupScope, destination, kind string, overwrite bool) (string, error) {
-	var snapshot *exportSnapshot
-	err := op.Exclusive(ctx, func(db *sql.DB, _ *store.ExclusiveScope) error {
+	var snap *exportSnapshot
+	if err := op.Exclusive(ctx, func(db *sql.DB, _ *store.ExclusiveScope) error {
 		if _, err := s.store.ValidateExportTarget(destination, overwrite); err != nil {
 			return err
 		}
 		var err error
-		snapshot, err = s.snapshotLocked(ctx, db)
+		snap, err = s.snapshotLocked(ctx, db)
 		return err
-	})
-	if err != nil {
+	}); err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(snapshot.dir)
-	return s.writeArchive(ctx, snapshot, destination, kind, overwrite)
+	defer os.RemoveAll(snap.dir)
+	return s.writeArchive(ctx, snap, destination, kind, overwrite)
 }
 
-// Restore's safety snapshot stays under Store so no intervening write is lost.
 func (s *Service) exportLocked(ctx context.Context, db *sql.DB, destination, kind string, overwrite bool) (string, error) {
-	snapshot, err := s.snapshotLocked(ctx, db)
+	snap, err := s.snapshotLocked(ctx, db)
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(snapshot.dir)
-	return s.writeArchive(ctx, snapshot, destination, kind, overwrite)
+	defer os.RemoveAll(snap.dir)
+	return s.writeArchive(ctx, snap, destination, kind, overwrite)
 }
 
 func (s *Service) writeArchive(ctx context.Context, snap *exportSnapshot, destination, kind string, allowOverwrite bool) (string, error) {
@@ -381,37 +252,21 @@ func (s *Service) writeArchive(ctx context.Context, snap *exportSnapshot, destin
 	if err != nil {
 		return "", err
 	}
-	parent := filepath.Dir(resolvedDest)
-	snapshot := filepath.Join(snap.dir, "database.sqlite")
-	managed := filepath.Join(snap.dir, "attachments")
-	refs := snap.refs
-	f, err := os.CreateTemp(parent, ".aion-backup-*.tmp")
+	f, err := os.CreateTemp(filepath.Dir(resolvedDest), ".aion-backup-*.tmp")
 	if err != nil {
 		return "", err
 	}
 	tempPath := f.Name()
-	fileClosed := false
-	defer func() {
-		if !fileClosed {
-			_ = f.Close()
-		}
-		_ = os.Remove(tempPath)
-	}()
-	archiveSum := sha256.New()
-	bw := bufio.NewWriterSize(f, backupCopyBufSize)
+	defer func() { _ = f.Close(); _ = os.Remove(tempPath) }()
+	archiveSum, bw := sha256.New(), bufio.NewWriterSize(f, backupCopyBufSize)
 	zw := zip.NewWriter(io.MultiWriter(bw, archiveSum))
-	zw.RegisterCompressor(zip.Deflate, newFastFlateWriter)
-	zipClosed := false
-	defer func() {
-		if !zipClosed {
-			_ = zw.Close()
-		}
-	}()
-	m := manifest{Version: FormatVersion, SchemaVersion: store.SchemaVersion, CreatedAt: s.now().UTC(), Kind: kind}
-	copyBuf := make([]byte, backupCopyBufSize)
+	zw.RegisterCompressor(zip.Deflate, func(out io.Writer) (io.WriteCloser, error) { return flate.NewWriter(out, flate.BestSpeed) })
+	defer zw.Close()
+
+	m, copyBuf := manifest{Version: FormatVersion, SchemaVersion: store.SchemaVersion, CreatedAt: s.now().UTC(), Kind: kind}, make([]byte, backupCopyBufSize)
 	var total int64
 	add := func(name, path string, expected *attachment) error {
-		src, err := openRegular(path)
+		src, err := store.OpenRegular(path)
 		if err != nil {
 			return err
 		}
@@ -442,109 +297,70 @@ func (s *Service) writeArchive(ctx context.Context, snap *exportSnapshot, destin
 		m.Files = append(m.Files, fileRecord{Path: name, Size: n, SHA256: h})
 		return nil
 	}
-	if err = add("database.sqlite", snapshot, nil); err != nil {
+	if err = add("database.sqlite", filepath.Join(snap.dir, "database.sqlite"), nil); err != nil {
 		return "", err
 	}
-	for _, a := range refs {
-		if err = add("attachments/"+a.name, filepath.Join(managed, a.name), &a); err != nil {
+	for _, a := range snap.refs {
+		if err = add("attachments/"+a.name, filepath.Join(snap.dir, "attachments", a.name), &a); err != nil {
 			return "", err
 		}
 	}
-	b, err := json.Marshal(m)
-	if err != nil {
+	if b, err := json.Marshal(m); err != nil {
 		return "", err
-	}
-	if int64(len(b)) > maxManifestBytes {
+	} else if int64(len(b)) > maxManifestBytes {
 		return "", invalid("manifest too large")
-	}
-	w, err := zw.Create("manifest.json")
-	if err != nil {
+	} else if w, err := zw.Create("manifest.json"); err != nil {
+		return "", err
+	} else if _, err = w.Write(b); err != nil {
 		return "", err
 	}
-	if _, err = w.Write(b); err != nil {
+	if err = errors.Join(zw.Close(), bw.Flush()); err != nil {
 		return "", err
 	}
-	zipClosed = true
-	if err = zw.Close(); err != nil {
+	if st, err := f.Stat(); err != nil {
 		return "", err
-	}
-	if err = bw.Flush(); err != nil {
-		return "", err
-	}
-	st, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	if st.Size() > MaxArchiveBytes {
+	} else if st.Size() > MaxArchiveBytes {
 		return "", invalid("archive too large")
 	}
-	if err = f.Sync(); err != nil {
+	if err = errors.Join(f.Sync(), f.Close(), ctx.Err()); err != nil {
 		return "", err
 	}
-	fileClosed = true
-	if err = f.Close(); err != nil {
-		return "", err
-	}
-	if err = ctx.Err(); err != nil {
-		return "", err
-	}
-	if err = s.store.PublishExportFile(tempPath, resolvedDest, allowOverwrite); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(archiveSum.Sum(nil)), nil
+	return hex.EncodeToString(archiveSum.Sum(nil)), s.store.PublishExportFile(tempPath, resolvedDest, allowOverwrite)
 }
 
-// checkDirectory bounds the central directory before archive/zip allocates its
-// file list. ZIP64 and multi-disk archives are deliberately unsupported in V1.
 func checkDirectory(f *os.File, size int64) error {
 	if size < 22 || size > MaxArchiveBytes {
 		return invalid("invalid archive size")
 	}
-	n := int64(65557)
-	if size < n {
-		n = size
-	}
-	b := make([]byte, n)
-	if _, err := f.ReadAt(b, size-n); err != nil {
+	b := make([]byte, min(size, int64(65557)))
+	if _, err := f.ReadAt(b, size-int64(len(b))); err != nil {
 		return err
 	}
+	le := binary.LittleEndian
 	for i := len(b) - 22; i >= 0; i-- {
-		if binary.LittleEndian.Uint32(b[i:]) != 0x06054b50 {
+		if le.Uint32(b[i:]) != 0x06054b50 || i+22+int(le.Uint16(b[i+20:])) != len(b) {
 			continue
 		}
 		e := b[i:]
-		if i+22+int(binary.LittleEndian.Uint16(e[20:])) != len(b) {
-			continue
-		}
-		count := binary.LittleEndian.Uint16(e[10:])
-		if binary.LittleEndian.Uint16(e[4:]) != 0 || binary.LittleEndian.Uint16(e[6:]) != 0 || binary.LittleEndian.Uint16(e[8:]) != count || count == 0 || int(count) > MaxEntries || binary.LittleEndian.Uint32(e[12:]) > 16<<20 || binary.LittleEndian.Uint32(e[16:]) == 0xffffffff {
+		count, dirSize, dirOff := le.Uint16(e[10:]), int64(le.Uint32(e[12:])), int64(le.Uint32(e[16:]))
+		if le.Uint16(e[4:]) != 0 || le.Uint16(e[6:]) != 0 || le.Uint16(e[8:]) != count || count == 0 || int(count) > MaxEntries || dirSize > 16<<20 || dirOff == 0xffffffff || dirOff+dirSize != size-int64(len(b))+int64(i) {
 			return invalid("unsupported central directory")
 		}
-		// Do not trust EOCD's declared count: archive/zip reads actual directory
-		// records and may allocate more entries. Bound and count them BEFORE it runs.
-		directorySize := int64(binary.LittleEndian.Uint32(e[12:]))
-		directoryOffset := int64(binary.LittleEndian.Uint32(e[16:]))
-		if directoryOffset+directorySize != size-n+int64(i) {
-			return invalid("central directory bounds mismatch")
-		}
-		directory := make([]byte, directorySize)
-		if _, err := f.ReadAt(directory, directoryOffset); err != nil {
+		directory := make([]byte, dirSize)
+		if _, err := f.ReadAt(directory, dirOff); err != nil {
 			return err
 		}
 		actual := 0
 		for cursor := 0; cursor < len(directory); {
-			if len(directory)-cursor < 46 || binary.LittleEndian.Uint32(directory[cursor:]) != 0x02014b50 {
+			if len(directory)-cursor < 46 || le.Uint32(directory[cursor:]) != 0x02014b50 {
 				return invalid("invalid central directory record")
 			}
 			h := directory[cursor:]
-			length := 46 + int(binary.LittleEndian.Uint16(h[28:])) + int(binary.LittleEndian.Uint16(h[30:])) + int(binary.LittleEndian.Uint16(h[32:]))
-			if length > len(h) || binary.LittleEndian.Uint16(h[34:]) != 0 ||
-				binary.LittleEndian.Uint32(h[20:]) == 0xffffffff || binary.LittleEndian.Uint32(h[24:]) == 0xffffffff ||
-				int64(binary.LittleEndian.Uint32(h[42:])) >= directoryOffset {
+			length := 46 + int(le.Uint16(h[28:])) + int(le.Uint16(h[30:])) + int(le.Uint16(h[32:]))
+			if length > len(h) || le.Uint16(h[34:]) != 0 || le.Uint32(h[20:]) == 0xffffffff || le.Uint32(h[24:]) == 0xffffffff || int64(le.Uint32(h[42:])) >= dirOff {
 				return invalid("unsupported central directory record")
 			}
-			actual++
-			if actual > MaxEntries || actual > int(count) {
+			if actual++; actual > MaxEntries || actual > int(count) {
 				return invalid("actual ZIP entry count exceeds limit")
 			}
 			cursor += length
@@ -564,16 +380,14 @@ func decodeJSON(b []byte, dst any) error {
 		return err
 	}
 	var extra any
-	if err := d.Decode(&extra); err != io.EOF {
+	if d.Decode(&extra) != io.EOF {
 		return invalid("trailing JSON")
 	}
 	return nil
 }
 
-// stage validates EVERYTHING before taking the replacement lock or writing any
-// live content. Its staging directory shares the live filesystem for rename.
 func (s *Service) stage(ctx context.Context, source string, expected []schemaObject) (string, error) {
-	f, err := openRegular(source)
+	f, err := store.OpenRegular(source)
 	if err != nil {
 		return "", err
 	}
@@ -619,17 +433,13 @@ func (s *Service) stage(ctx context.Context, source string, expected []schemaObj
 	if err != nil {
 		return "", wrapZipErr(err)
 	}
-	b, err := io.ReadAll(io.LimitReader(contextReader{ctx, r}, maxManifestBytes+1))
-	cerr := r.Close()
-	if err = errors.Join(err, cerr); err != nil {
+	b, err := io.ReadAll(io.LimitReader(store.ContextReader{Ctx: ctx, R: r}, maxManifestBytes+1))
+	if err = errors.Join(err, r.Close()); err != nil {
 		return "", wrapZipErr(err)
 	}
-	if int64(len(b)) > maxManifestBytes {
-		return "", invalid("manifest too large")
-	}
 	var m manifest
-	if err = decodeJSON(b, &m); err != nil {
-		return "", invalid("invalid manifest: %v", err)
+	if int64(len(b)) > maxManifestBytes || decodeJSON(b, &m) != nil {
+		return "", invalid("invalid manifest")
 	}
 	if m.Version != FormatVersion || m.CreatedAt.IsZero() || (m.Kind != "manual" && m.Kind != "auto" && m.Kind != "safety") {
 		return "", invalid("unsupported manifest")
@@ -647,21 +457,19 @@ func (s *Service) stage(ctx context.Context, source string, expected []schemaObj
 	keep := false
 	defer func() {
 		if !keep {
-			os.RemoveAll(dir)
+			_ = os.RemoveAll(dir)
 		}
 	}()
 	if err = os.Mkdir(filepath.Join(dir, "attachments"), 0700); err != nil {
 		return "", err
 	}
-	records := make(map[string]fileRecord, len(m.Files))
-	copyBuf := make([]byte, backupCopyBufSize)
-	outBuf := bufio.NewWriterSize(nil, backupCopyBufSize)
+	records, copyBuf, outBuf := make(map[string]fileRecord, len(m.Files)), make([]byte, backupCopyBufSize), bufio.NewWriterSize(nil, backupCopyBufSize)
 	for _, rec := range m.Files {
 		e, ok := entries[rec.Path]
 		if !ok || rec.Path == "manifest.json" || !validEntry(rec.Path) || rec.Size < 0 || rec.Size > MaxFileBytes || uint64(rec.Size) != e.UncompressedSize64 || !validHash(rec.SHA256) {
 			return "", invalid("invalid file record")
 		}
-		if _, ok := records[rec.Path]; ok {
+		if _, dup := records[rec.Path]; dup {
 			return "", invalid("duplicate manifest record")
 		}
 		records[rec.Path] = rec
@@ -671,7 +479,7 @@ func (s *Service) stage(ctx context.Context, source string, expected []schemaObj
 		}
 		out, err := os.OpenFile(filepath.Join(dir, filepath.FromSlash(rec.Path)), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
-			r.Close()
+			_ = r.Close()
 			return "", err
 		}
 		outBuf.Reset(out)
@@ -698,8 +506,7 @@ func (s *Service) stage(ctx context.Context, source string, expected []schemaObj
 		return "", invalid("unreferenced or missing attachment")
 	}
 	for _, a := range refs {
-		rec, ok := records["attachments/"+a.name]
-		if !ok || rec.Size != a.size || rec.SHA256 != a.hash {
+		if rec, ok := records["attachments/"+a.name]; !ok || rec.Size != a.size || rec.SHA256 != a.hash {
 			return "", invalid("missing or invalid attachment reference: %s", a.name)
 		}
 	}
@@ -711,8 +518,7 @@ func validateDB(ctx context.Context, path string, expected []schemaObject) ([]at
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	u := store.SQLiteFileURL(path)
-	q := url.Values{"mode": {"ro"}, "immutable": {"1"}}
-	u.RawQuery = q.Encode()
+	u.RawQuery = url.Values{"mode": {"ro"}, "immutable": {"1"}}.Encode()
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, err
@@ -723,34 +529,18 @@ func validateDB(ctx context.Context, path string, expected []schemaObject) ([]at
 		return nil, invalid("invalid SQLite: %v", err)
 	}
 	var version int
-	if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return nil, invalid("invalid SQLite: %v", err)
+	if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != store.SchemaVersion {
+		return nil, invalid("unsupported database schema %d: %v", version, err)
 	}
-	if version != store.SchemaVersion {
-		return nil, invalid("unsupported database schema %d", version)
-	}
-	actual, err := schema(ctx, db)
-	if err != nil {
-		return nil, invalid("invalid database schema: %v", err)
-	}
-	if !reflect.DeepEqual(actual, expected) {
-		return nil, invalid("database schema mismatch")
+	if actual, err := schema(ctx, db); err != nil || !reflect.DeepEqual(actual, expected) {
+		return nil, invalid("database schema mismatch: %v", err)
 	}
 	var integrity string
 	if err = db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&integrity); err != nil || integrity != "ok" {
 		return nil, invalid("database integrity failed: %v %s", err, integrity)
 	}
-	rows, err := db.QueryContext(ctx, "PRAGMA foreign_key_check")
-	if err != nil {
+	if err = forEachRow(ctx, db, "PRAGMA foreign_key_check", func(*sql.Rows) error { return invalid("broken foreign key reference") }); err != nil {
 		return nil, err
-	}
-	bad := rows.Next()
-	err = errors.Join(rows.Err(), rows.Close())
-	if err != nil {
-		return nil, err
-	}
-	if bad {
-		return nil, invalid("broken foreign key reference")
 	}
 	if err = validateValues(ctx, db); err != nil {
 		return nil, err
@@ -760,19 +550,14 @@ func validateDB(ctx context.Context, path string, expected []schemaObject) ([]at
 
 func (s *Service) Restore(ctx context.Context, source string) (RestoreResult, error) {
 	var result RestoreResult
-	err := s.store.BackupOperation(ctx, func(op *store.BackupScope) error {
-		var err error
-		result, err = s.restore(ctx, op, source)
-		return err
-	})
+	err := s.store.BackupOperation(ctx, func(op *store.BackupScope) error { var e error; result, e = s.restore(ctx, op, source); return e })
 	return result, err
 }
 
 func (s *Service) restore(ctx context.Context, op *store.BackupScope, source string) (RestoreResult, error) {
 	var result RestoreResult
 	var expected []schemaObject
-	err := op.Exclusive(ctx, func(db *sql.DB, _ *store.ExclusiveScope) error { var e error; expected, e = schema(ctx, db); return e })
-	if err != nil {
+	if err := op.Exclusive(ctx, func(db *sql.DB, _ *store.ExclusiveScope) error { var e error; expected, e = schema(ctx, db); return e }); err != nil {
 		return result, err
 	}
 	dir, err := s.stage(ctx, source, expected)
@@ -782,16 +567,14 @@ func (s *Service) restore(ctx context.Context, op *store.BackupScope, source str
 	restoring, _ := os.Stat(source)
 	defer func() {
 		if dir != "" {
-			os.RemoveAll(dir)
+			_ = os.RemoveAll(dir)
 		}
 	}()
 	err = op.Exclusive(ctx, func(db *sql.DB, ex *store.ExclusiveScope) error {
 		backupDir := filepath.Join(s.store.Root(), "backups")
-		if st, err := os.Lstat(backupDir); err == nil {
-			if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-				return invalid("unsafe backups directory")
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
+		if st, err := os.Lstat(backupDir); err == nil && (!st.IsDir() || st.Mode()&os.ModeSymlink != 0) {
+			return invalid("unsafe backups directory")
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		if err := os.MkdirAll(backupDir, 0700); err != nil {
@@ -810,39 +593,28 @@ func (s *Service) restore(ctx context.Context, op *store.BackupScope, source str
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		old := filepath.Join(dir, "previous-attachments")
-		live := s.store.AttachmentsDir()
+		old, live := filepath.Join(dir, "previous-attachments"), s.store.AttachmentsDir()
+		rollbackAttachments := func(cause error) error {
+			if rerr := os.Rename(old, live); rerr != nil {
+				dir = ""
+				return errors.Join(cause, fmt.Errorf("attachment rollback failed; retained staging at %s: %w", filepath.Dir(old), rerr))
+			}
+			return cause
+		}
 		if err := os.Rename(live, old); err != nil {
 			return err
 		}
 		if err := os.Rename(filepath.Join(dir, "attachments"), live); err != nil {
-			rollbackErr := os.Rename(old, live)
-			if rollbackErr != nil {
-				dir = ""
-				return errors.Join(err, fmt.Errorf("attachment rollback failed; retained staging at %s: %w", filepath.Dir(old), rollbackErr))
-			}
-			return err
+			return rollbackAttachments(err)
 		}
 		if err := s.replaceDatabase(ctx, ex, filepath.Join(dir, "database.sqlite")); err != nil {
-			// Preserve the original attachments until their rollback succeeds.
-			moveErr := os.Rename(live, filepath.Join(dir, "failed-attachments"))
-			rollbackErr := os.Rename(old, live)
-			if rollbackErr != nil {
-				dir = ""
-				return errors.Join(err, moveErr, fmt.Errorf("attachment rollback failed; retained staging at %s: %w", filepath.Dir(old), rollbackErr))
-			}
-			return errors.Join(err, moveErr)
+			return rollbackAttachments(errors.Join(err, os.Rename(live, filepath.Join(dir, "failed-attachments"))))
 		}
 		return nil
 	})
 	return result, err
 }
 
-// keepLocalBackupDirectory rewrites the staged database's automatic backup
-// policy to use this machine's backup directory. The archive's schedule and
-// retention are restored, but its directory is a path on the machine that
-// exported it and must not be created or written to here. Runs before any live
-// file is replaced, so a failure aborts the restore cleanly.
 func (s *Service) keepLocalBackupDirectory(ctx context.Context, live *sql.DB, staged string) error {
 	local := ""
 	if p, err := s.policyLocked(ctx, live); err == nil && p.Directory != s.defaultPolicy().Directory {
@@ -857,8 +629,7 @@ func (s *Service) keepLocalBackupDirectory(ctx context.Context, live *sql.DB, st
 	db.SetMaxOpenConns(1)
 	restored := s.defaultPolicy()
 	var raw string
-	err = db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key=?", policyKey).Scan(&raw)
-	switch {
+	switch err = db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key=?", policyKey).Scan(&raw); {
 	case errors.Is(err, sql.ErrNoRows):
 		if local == "" {
 			return nil
@@ -866,7 +637,6 @@ func (s *Service) keepLocalBackupDirectory(ctx context.Context, live *sql.DB, st
 	case err != nil:
 		return err
 	case decodeJSON([]byte(raw), &restored) != nil:
-		// Leave an unreadable policy for RunDue to report, as it would live.
 		return nil
 	}
 	restored.Directory = local

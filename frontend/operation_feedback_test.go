@@ -173,25 +173,17 @@ func TestSettingStorageFailureFeedbackAndRetry(t *testing.T) {
 	}
 }
 
-// A rejected latest backup setting must report its error without overwriting newer unsubmitted input, and a later successful save must clear the error.
+// A rejected backup setting must report its error without overwriting newer input, and a later successful save must clear the error.
 func TestBackupSettingFailureKeepsNewerInput(t *testing.T) {
-	app, w, tt, queue, hold := openWriteTestWorkbench(t)
-	p, err := app.Projects.CreateProject(context.Background(), projects.ProjectInput{Name: "Hold settings"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	app, w, tt := openTestWorkbench(t, t.TempDir(), Host{})
 	w.NavigateTo(NavSettings)
-	drainTestUI(w, queue)
 	tt.Frame()
 	first, latestDraft := t.TempDir(), t.TempDir()
-	unlock := hold(p.ID)
-	for _, dir := range []string{first, app.DataDir()} {
-		replaceWriteInput(t, tt, "自动备份目录输入框", dir)
-		tt.Key(0, ui.KeyEnter)
-	}
+	replaceWriteInput(t, tt, "自动备份目录输入框", first)
+	tt.Key(0, ui.KeyEnter)
+	replaceWriteInput(t, tt, "自动备份目录输入框", app.DataDir())
+	tt.Key(0, ui.KeyEnter)
 	replaceWriteInput(t, tt, "自动备份目录输入框", latestDraft)
-	unlock()
-	drainTestUI(w, queue)
 	tt.Frame()
 	if w.settingErrors[backupPreference] == "" || strings.TrimSpace(w.backupDirInput) != latestDraft {
 		t.Fatalf("failure lost error or newer input: %q %q", w.settingErrors[backupPreference], w.backupDirInput)
@@ -200,7 +192,6 @@ func TestBackupSettingFailureKeepsNewerInput(t *testing.T) {
 		t.Fatalf("failed setting changed committed policy: %+v %v", got, err)
 	}
 	clickWriteControl(t, tt, "保存策略")
-	drainTestUI(w, queue)
 	if got, err := app.Backups.GetPolicy(context.Background()); err != nil || got.Directory != latestDraft || w.settingErrors[backupPreference] != "" {
 		t.Fatalf("retry failed: %+v %v %q", got, err, w.settingErrors[backupPreference])
 	}

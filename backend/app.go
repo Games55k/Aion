@@ -1,5 +1,4 @@
 // Package backend exposes Aion's local application services to a native host.
-// It does not import UI packages, listen on a port, or contact a remote service.
 package backend
 
 import (
@@ -20,15 +19,14 @@ import (
 	"aion/backend/store"
 )
 
+const allTrashQuery = projects.TrashQuery + " UNION ALL " + jobapplications.TrashQuery
+
 type Options struct {
-	// DataDir defaults to macOS Application Support/Aion. Tests must supply a temp directory.
-	DataDir string
-	// DisableScheduler stops background checks without changing the persisted policy.
+	DataDir          string
 	DisableScheduler bool
-	// Now supplies the clock for projects, tasks, job applications, and backups.
-	// Defaults to time.Now.
-	Now func() time.Time
+	Now              func() time.Time
 }
+
 type App struct {
 	Projects        *projects.Service
 	JobApplications *jobapplications.Service
@@ -51,6 +49,7 @@ func DefaultDataDir() (string, error) {
 	}
 	return filepath.Join(root, "Aion"), nil
 }
+
 func Open(ctx context.Context, options Options) (*App, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -58,8 +57,7 @@ func Open(ctx context.Context, options Options) (*App, error) {
 	root := options.DataDir
 	if root == "" {
 		var err error
-		root, err = DefaultDataDir()
-		if err != nil {
+		if root, err = DefaultDataDir(); err != nil {
 			return nil, err
 		}
 	}
@@ -77,13 +75,14 @@ func Open(ctx context.Context, options Options) (*App, error) {
 		s:               s,
 		errors:          make(chan error, 1),
 	}
-	if err = a.Modules.Register(ModuleDescriptor{ID: "projects", Name: "项目", Version: 1}); err != nil {
-		s.Close()
-		return nil, err
-	}
-	if err = a.Modules.Register(ModuleDescriptor{ID: "job_applications", Name: "求职", Version: 1}); err != nil {
-		s.Close()
-		return nil, err
+	for _, m := range []ModuleDescriptor{
+		{ID: "projects", Name: "项目", Version: 1},
+		{ID: "job_applications", Name: "求职", Version: 1},
+	} {
+		if err = a.Modules.Register(m); err != nil {
+			s.Close()
+			return nil, err
+		}
 	}
 	workerCtx, cancel := context.WithCancel(ctx)
 	a.cancel = cancel
@@ -93,29 +92,29 @@ func Open(ctx context.Context, options Options) (*App, error) {
 	}
 	return a, nil
 }
+
 func (a *App) DataDir() string { return a.s.Root() }
 
-// AttachmentCleanupError means metadata deletion committed, but orphaned files
-// could not be collected. Callers should refresh their data and report a warning;
-// retrying Attachments.GC is safe and does not repeat the deletion.
 type AttachmentCleanupError struct{ Err error }
 
 func (e *AttachmentCleanupError) Error() string { return e.Err.Error() }
 func (e *AttachmentCleanupError) Unwrap() error { return e.Err }
 
-// ListTrash aggregates soft-deleted items from all built-in modules ordered newest-deleted first.
+func (a *App) gcAttachments(ctx context.Context, prefix string) error {
+	if _, err := a.Attachments.GC(ctx); err != nil {
+		return &AttachmentCleanupError{Err: fmt.Errorf("%s; attachment cleanup: %w", prefix, err)}
+	}
+	return nil
+}
+
 func (a *App) ListTrash(ctx context.Context) ([]model.TrashItem, error) {
-	return a.s.ListTrash(ctx, projects.TrashQuery+" UNION ALL "+jobapplications.TrashQuery)
+	return a.s.ListTrash(ctx, allTrashQuery)
 }
 
-// CountTrash returns the total number of soft-deleted items across all built-in modules.
 func (a *App) CountTrash(ctx context.Context) (int, error) {
-	return a.s.CountTrash(ctx, projects.TrashQuery+" UNION ALL "+jobapplications.TrashQuery)
+	return a.s.CountTrash(ctx, allTrashQuery)
 }
 
-// RestoreTrash restores a soft-deleted item by dispatching to the owning module service.
-// A missing ID returns ErrNotFound. A task under a deleted project returns
-// ErrParentDeleted. Other attempts to restore an existing live item return ErrConflict.
 func (a *App) RestoreTrash(ctx context.Context, kind, id string) error {
 	if kind == jobapplications.TrashKind {
 		return a.JobApplications.Restore(ctx, id)
@@ -123,11 +122,6 @@ func (a *App) RestoreTrash(ctx context.Context, kind, id string) error {
 	return a.Projects.RestoreTrash(ctx, kind, id)
 }
 
-// PermanentlyDelete purges a recycled item and then reclaims files that no
-// module references. A missing ID returns ErrNotFound and an item that was
-// never moved to trash or has already been restored returns ErrConflict.
-// Attachment cleanup runs after deletion commits. GC can be retried safely.
-// The host owns the user confirmation interaction.
 func (a *App) PermanentlyDelete(ctx context.Context, kind, id string) error {
 	if kind == jobapplications.TrashKind {
 		return a.JobApplications.PermanentlyDelete(ctx, id)
@@ -135,13 +129,9 @@ func (a *App) PermanentlyDelete(ctx context.Context, kind, id string) error {
 	if err := a.Projects.PermanentlyDelete(ctx, kind, id); err != nil {
 		return err
 	}
-	if _, err := a.Attachments.GC(ctx); err != nil {
-		return &AttachmentCleanupError{Err: fmt.Errorf("item deleted; attachment cleanup: %w", err)}
-	}
-	return nil
+	return a.gcAttachments(ctx, "item deleted")
 }
 
-// ClearTrash purges recycle-bin contents across all modules, then collects unused project files.
 func (a *App) ClearTrash(ctx context.Context) error {
 	if err := a.s.Write(ctx, func(tx *sql.Tx) error {
 		if err := projects.ClearTrashTx(ctx, tx); err != nil {
@@ -151,15 +141,11 @@ func (a *App) ClearTrash(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	if _, err := a.Attachments.GC(ctx); err != nil {
-		return &AttachmentCleanupError{Err: fmt.Errorf("trash cleared; attachment cleanup: %w", err)}
-	}
-	return nil
+	return a.gcAttachments(ctx, "trash cleared")
 }
 
-// Errors reports background backup errors without blocking service shutdown.
-// backup.Status remains the persisted source of the last success/failure.
 func (a *App) Errors() <-chan error { return a.errors }
+
 func (a *App) schedule(ctx context.Context) {
 	defer a.workers.Done()
 	ticker := time.NewTicker(time.Minute)
@@ -179,8 +165,6 @@ func (a *App) schedule(ctx context.Context) {
 	}
 }
 
-// Close cancels and joins the in-process backup scheduler before closing SQLite.
-// Call after UI commands have drained. Repeated calls are safe.
 func (a *App) Close() error {
 	a.once.Do(func() {
 		a.cancel()

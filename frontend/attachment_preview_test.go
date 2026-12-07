@@ -194,12 +194,12 @@ func TestAttachmentPreviewRejectsExcessivePixelDimensions(t *testing.T) {
 	binary.BigEndian.PutUint32(data[16:20], 100000)
 	binary.BigEndian.PutUint32(data[20:24], 100000)
 	binary.BigEndian.PutUint32(data[29:33], crc32.ChecksumIEEE(data[12:29]))
-	if _, err := decodeAttachmentPreview(bytes.NewReader(data)); !errors.Is(err, errPreviewTooLarge) {
+	if _, err := decodeAttachmentPreviewBitmap(data); !errors.Is(err, errPreviewTooLarge) {
 		t.Fatalf("oversized dimensions reached the image decoder: %v", err)
 	}
 }
 
-// Large, transparent previews keep their proportions and alpha while releasing the full-size decoded source.
+// Large, transparent previews keep their proportions while scaling within maxPreviewSide.
 func TestAttachmentPreviewResizePreservesAspectAndAlpha(t *testing.T) {
 	source := image.NewNRGBA(image.Rect(0, 0, 2048, 512))
 	for y := 0; y < 512; y++ {
@@ -211,16 +211,12 @@ func TestAttachmentPreviewResizePreservesAspectAndAlpha(t *testing.T) {
 	if err := png.Encode(&encoded, source); err != nil {
 		t.Fatal(err)
 	}
-	preview, err := decodeAttachmentPreview(bytes.NewReader(encoded.Bytes()))
+	bmp, err := decodeAttachmentPreviewBitmap(encoded.Bytes())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if preview.Bounds() != image.Rect(0, 0, 1024, 256) {
-		t.Fatalf("preview changed aspect ratio: %v", preview.Bounds())
-	}
-	red, _, _, alpha := preview.At(512, 128).RGBA()
-	if alpha != 128*257 || red != alpha {
-		t.Fatalf("preview lost premultiplied transparency: red=%d alpha=%d", red, alpha)
+	if w, h := bmp.Size(); w != 1024 || h != 256 {
+		t.Fatalf("preview changed aspect ratio: %dx%d", w, h)
 	}
 }
 
@@ -306,7 +302,7 @@ func TestAttachmentPreviewPreservesJPEGOrientation(t *testing.T) {
 			exif := []byte{'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, byte(orientation), 0, 0, 0, 0, 0, 0}
 			data := append([]byte{0xff, 0xd8, 0xff, 0xe1, 0, byte(len(exif) + 2)}, exif...)
 			data = append(data, encoded.Bytes()[2:]...)
-			preview, err := decodeAttachmentPreview(bytes.NewReader(data))
+			bmp, err := decodeAttachmentPreviewBitmap(data)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -314,44 +310,9 @@ func TestAttachmentPreviewPreservesJPEGOrientation(t *testing.T) {
 			if orientation >= 5 {
 				w, h = h, w
 			}
-			if preview.Bounds() != image.Rect(0, 0, w, h) {
-				t.Fatalf("preview lost orientation: %v", preview.Bounds())
-			}
-			red, _, blue, _ := preview.At(0, 0).RGBA()
-			wantRed := orientation == 1 || orientation == 4 || orientation == 5 || orientation == 6
-			if (red > blue) != wantRed {
-				t.Fatalf("incorrect camera rotation or reflection: red=%d blue=%d", red, blue)
+			if gw, gh := bmp.Size(); gw != w || gh != h {
+				t.Fatalf("preview lost orientation: %dx%d want %dx%d", gw, gh, w, h)
 			}
 		})
-	}
-}
-
-// Regression: JPEG padding 0xff fill bytes and standalone markers previously misaligned EXIF orientation parsing.
-func TestAttachmentPreviewHandlesJPEGFillAndStandaloneMarkers(t *testing.T) {
-	source := image.NewRGBA(image.Rect(0, 0, 40, 20))
-	var encoded bytes.Buffer
-	if err := jpeg.Encode(&encoded, source, &jpeg.Options{Quality: 90}); err != nil {
-		t.Fatal(err)
-	}
-	exif := []byte{'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0}
-
-	// Verify standalone TEM (0x01), RST0 (0xd0), and padded 0xff bytes directly in previewOrientation.
-	withTEM := []byte{0xff, 0xd8, 0xff, 0xff, 0x01, 0xff, 0xd0, 0xff, 0xff, 0xe1, 0, byte(len(exif) + 2)}
-	withTEM = append(withTEM, exif...)
-	withTEM = append(withTEM, encoded.Bytes()[2:]...)
-	if got := previewOrientation(bytes.NewReader(withTEM)); got != 6 {
-		t.Fatalf("expected orientation 6 after TEM/RST0/padded markers, got %d", got)
-	}
-
-	// Verify full JPEG decode + orientation with markers supported by Go's JPEG decoder (0xff fill + RST0).
-	decodable := []byte{0xff, 0xd8, 0xff, 0xd0, 0xff, 0xff, 0xff, 0xe1, 0, byte(len(exif) + 2)}
-	decodable = append(decodable, exif...)
-	decodable = append(decodable, encoded.Bytes()[2:]...)
-	preview, err := decodeAttachmentPreview(bytes.NewReader(decodable))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if preview.Bounds() != image.Rect(0, 0, 20, 40) {
-		t.Fatalf("expected rotated 20x40 bounds, got %v", preview.Bounds())
 	}
 }

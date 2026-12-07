@@ -12,18 +12,18 @@ import (
 	"aion/backend/store"
 )
 
-// Options configures optional dependencies for the job applications service.
-type Options struct {
-	Now func() time.Time
-}
+const (
+	TrashKind  = "job_application"
+	TrashQuery = `SELECT id,'` + TrashKind + `',company_name || ' / ' || position_name,'',deleted_at FROM job_applications WHERE deleted_at IS NOT NULL`
+)
 
-// Service manages job applications, stage transitions, timeline events, and trash lifecycle.
+type Options struct{ Now func() time.Time }
+
 type Service struct {
 	s   *store.Store
 	now func() time.Time
 }
 
-// New creates a job applications service backed by s.
 func New(s *store.Store, opts ...Options) *Service {
 	nowFn := time.Now
 	for _, opt := range opts {
@@ -34,145 +34,73 @@ func New(s *store.Store, opts ...Options) *Service {
 	return &Service{s: s, now: nowFn}
 }
 
-func (s *Service) nowUTC() time.Time {
-	return s.now().UTC()
+func (s *Service) nowUTC() time.Time      { return s.now().UTC() }
+func (s *Service) timestamp() string      { return s.nowUTC().Format(time.RFC3339Nano) }
+func (s *Service) todayLocalDate() string { return s.now().In(time.Local).Format("2006-01-02") }
+
+func invalid(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", model.ErrInvalid, fmt.Sprintf(format, args...))
 }
 
-func (s *Service) timestamp() string {
-	return s.nowUTC().Format(time.RFC3339Nano)
-}
-
-func (s *Service) todayLocalDate() string {
-	return s.now().In(time.Local).Format("2006-01-02")
+func resolveEventID(raw string) string {
+	if s := strings.TrimSpace(raw); s != "" {
+		return s
+	}
+	return model.NewID()
 }
 
 func (s *Service) resolveEventTime(dateStr string) (time.Time, error) {
 	trimmed := strings.TrimSpace(dateStr)
-	if trimmed == "" {
+	if trimmed == "" || trimmed == s.todayLocalDate() {
 		return s.nowUTC(), nil
 	}
 	parsed, err := model.ParseCalendarDate(trimmed)
 	if err != nil {
 		return time.Time{}, err
 	}
-	if trimmed == s.todayLocalDate() {
-		return s.nowUTC(), nil
-	}
 	return time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 12, 0, 0, 0, time.Local).UTC(), nil
 }
 
-func parseTime(raw string) (time.Time, error) {
-	t, err := model.ParseTimestamp(raw)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("parse timestamp %q: %w", raw, err)
-	}
-	return t, nil
-}
+const selectApplicationColumns = `SELECT id, company_name, position_name, applied_date, stage, lifecycle, outcome, closure_reason, closed_at, application_url, channel, notes, CASE WHEN stage = 'offer' OR outcome IN ('offer_accepted', 'offer_declined') THEN 1 ELSE 0 END AS reached_offer, created_at, updated_at, deleted_at FROM job_applications`
 
-func parseOptionalTime(ns sql.NullString) (*time.Time, error) {
-	if !ns.Valid || ns.String == "" {
-		return nil, nil
-	}
-	t, err := parseTime(ns.String)
-	if err != nil {
-		return nil, err
-	}
-	return &t, nil
-}
-
-func scanApplication(scanner interface {
-	Scan(dest ...any) error
-}) (model.JobApplication, error) {
+func scanApplication(sc interface{ Scan(...any) error }) (model.JobApplication, error) {
 	var app model.JobApplication
-	var stageRaw, lifecycleRaw, outcomeRaw string
 	var closedAtRaw, deletedAtRaw sql.NullString
 	var createdAtRaw, updatedAtRaw string
 	var reachedOfferInt int
-	if err := scanner.Scan(
-		&app.ID,
-		&app.CompanyName,
-		&app.PositionName,
-		&app.AppliedDate,
-		&stageRaw,
-		&lifecycleRaw,
-		&outcomeRaw,
-		&app.ClosureReason,
-		&closedAtRaw,
-		&app.ApplicationURL,
-		&app.Channel,
-		&app.Notes,
-		&reachedOfferInt,
-		&createdAtRaw,
-		&updatedAtRaw,
-		&deletedAtRaw,
-	); err != nil {
+	err := sc.Scan(&app.ID, &app.CompanyName, &app.PositionName, &app.AppliedDate,
+		&app.Stage, &app.Lifecycle, &app.Outcome, &app.ClosureReason, &closedAtRaw,
+		&app.ApplicationURL, &app.Channel, &app.Notes, &reachedOfferInt,
+		&createdAtRaw, &updatedAtRaw, &deletedAtRaw)
+	if err != nil {
 		return model.JobApplication{}, err
 	}
-	app.Stage = model.JobStage(stageRaw)
-	app.Lifecycle = model.JobLifecycle(lifecycleRaw)
-	app.Outcome = model.JobOutcome(outcomeRaw)
 	app.ReachedOffer = reachedOfferInt != 0
-	var err error
-	if app.CreatedAt, err = parseTime(createdAtRaw); err != nil {
-		return model.JobApplication{}, err
+	if app.CreatedAt, err = model.ParseTimestamp(createdAtRaw); err == nil {
+		if app.UpdatedAt, err = model.ParseTimestamp(updatedAtRaw); err == nil {
+			if app.ClosedAt, err = store.ParseOptionalTime(closedAtRaw); err == nil {
+				app.DeletedAt, err = store.ParseOptionalTime(deletedAtRaw)
+			}
+		}
 	}
-	if app.UpdatedAt, err = parseTime(updatedAtRaw); err != nil {
-		return model.JobApplication{}, err
-	}
-	if app.ClosedAt, err = parseOptionalTime(closedAtRaw); err != nil {
-		return model.JobApplication{}, err
-	}
-	if app.DeletedAt, err = parseOptionalTime(deletedAtRaw); err != nil {
-		return model.JobApplication{}, err
-	}
-	return app, nil
+	return app, err
 }
 
-func scanEvent(scanner interface {
-	Scan(dest ...any) error
-}) (model.JobApplicationEvent, error) {
+func scanEvent(sc interface{ Scan(...any) error }) (model.JobApplicationEvent, error) {
 	var ev model.JobApplicationEvent
-	var typeRaw, fromRaw, toRaw, outcomeRaw string
 	var occurredRaw, createdRaw string
-	if err := scanner.Scan(
-		&ev.ID,
-		&ev.ApplicationID,
-		&typeRaw,
-		&fromRaw,
-		&toRaw,
-		&outcomeRaw,
-		&ev.Reason,
-		&ev.Note,
-		&occurredRaw,
-		&createdRaw,
-	); err != nil {
-		return model.JobApplicationEvent{}, err
+	err := sc.Scan(&ev.ID, &ev.ApplicationID, &ev.EventType, &ev.FromStage, &ev.ToStage,
+		&ev.Outcome, &ev.Reason, &ev.Note, &occurredRaw, &createdRaw)
+	if err == nil {
+		if ev.OccurredAt, err = model.ParseTimestamp(occurredRaw); err == nil {
+			ev.CreatedAt, err = model.ParseTimestamp(createdRaw)
+		}
 	}
-	ev.EventType = model.JobEventType(typeRaw)
-	ev.FromStage = model.JobStage(fromRaw)
-	ev.ToStage = model.JobStage(toRaw)
-	ev.Outcome = model.JobOutcome(outcomeRaw)
-	var err error
-	if ev.OccurredAt, err = parseTime(occurredRaw); err != nil {
-		return model.JobApplicationEvent{}, err
-	}
-	if ev.CreatedAt, err = parseTime(createdRaw); err != nil {
-		return model.JobApplicationEvent{}, err
-	}
-	return ev, nil
+	return ev, err
 }
-
-const selectApplicationColumns = `SELECT
-	id, company_name, position_name, applied_date,
-	stage, lifecycle, outcome, closure_reason, closed_at,
-	application_url, channel, notes,
-	CASE WHEN stage = 'offer' OR outcome IN ('offer_accepted', 'offer_declined') THEN 1 ELSE 0 END AS reached_offer,
-	created_at, updated_at, deleted_at
-FROM job_applications`
 
 func getApplicationTx(ctx context.Context, tx *sql.Tx, id string) (model.JobApplication, error) {
-	query := selectApplicationColumns + ` WHERE id = ? AND deleted_at IS NULL`
-	app, err := scanApplication(tx.QueryRowContext(ctx, query, id))
+	app, err := scanApplication(tx.QueryRowContext(ctx, selectApplicationColumns+` WHERE id = ? AND deleted_at IS NULL`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.JobApplication{}, model.ErrNotFound
 	}
@@ -183,14 +111,66 @@ func findEventByIDTx(ctx context.Context, tx *sql.Tx, appID, eventID string) (mo
 	if eventID == "" {
 		return model.JobApplicationEvent{}, false, nil
 	}
-	ev, err := scanEvent(tx.QueryRowContext(ctx, `SELECT
-		id, application_id, event_type, from_stage, to_stage, outcome, reason, note, occurred_at, created_at
-		FROM job_application_events WHERE id = ? AND application_id = ?`, eventID, appID))
+	ev, err := scanEvent(tx.QueryRowContext(ctx, `SELECT id, application_id, event_type, from_stage, to_stage, outcome, reason, note, occurred_at, created_at FROM job_application_events WHERE id = ? AND application_id = ?`, eventID, appID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.JobApplicationEvent{}, false, nil
 	}
-	if err != nil {
-		return model.JobApplicationEvent{}, false, err
-	}
-	return ev, true, nil
+	return ev, err == nil, err
+}
+
+func insertEventTx(ctx context.Context, tx *sql.Tx, ev model.JobApplicationEvent, occurredTS, createdTS string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO job_application_events(id, application_id, event_type, from_stage, to_stage, outcome, reason, note, occurred_at, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		ev.ID, ev.ApplicationID, ev.EventType, ev.FromStage, ev.ToStage, ev.Outcome, ev.Reason, ev.Note, occurredTS, createdTS)
+	return err
+}
+
+func touchApplicationTx(ctx context.Context, tx *sql.Tx, id, nowTS string) error {
+	_, err := tx.ExecContext(ctx, `UPDATE job_applications SET updated_at = ? WHERE id = ? AND deleted_at IS NULL`, nowTS, id)
+	return err
+}
+
+func (s *Service) trashExec(ctx context.Context, id, query string, args ...any) error {
+	return s.s.Write(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		if count, err := res.RowsAffected(); err != nil || count > 0 {
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM job_applications WHERE id = ?)`, id).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return model.ErrConflict
+		}
+		return model.ErrNotFound
+	})
+}
+
+func (s *Service) Delete(ctx context.Context, id string) error {
+	nowTS := s.timestamp()
+	return s.trashExec(ctx, id, `UPDATE job_applications SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`, nowTS, nowTS, id)
+}
+
+func (s *Service) Restore(ctx context.Context, id string) error {
+	return s.trashExec(ctx, id, `UPDATE job_applications SET deleted_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NOT NULL`, s.timestamp(), id)
+}
+
+func (s *Service) ListTrash(ctx context.Context) ([]model.TrashItem, error) {
+	return s.s.ListTrash(ctx, TrashQuery)
+}
+
+func (s *Service) PermanentlyDelete(ctx context.Context, id string) error {
+	return s.trashExec(ctx, id, `DELETE FROM job_applications WHERE id = ? AND deleted_at IS NOT NULL`, id)
+}
+
+func (s *Service) ClearTrash(ctx context.Context) error {
+	return s.s.Write(ctx, func(tx *sql.Tx) error { return ClearTrashTx(ctx, tx) })
+}
+
+func ClearTrashTx(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM job_applications WHERE deleted_at IS NOT NULL`)
+	return err
 }

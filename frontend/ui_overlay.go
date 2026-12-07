@@ -1,89 +1,18 @@
 package frontend
 
-import (
-	"time"
+import "github.com/egoist/mygo/ui"
 
-	"github.com/egoist/mygo/ui"
-)
-
-type overlayPlacement int
-
-const (
-	placementTop overlayPlacement = iota
-	placementBottom
-)
-
-func (p overlayPlacement) side() motionSide {
-	if p == placementBottom {
-		return sideBottom
+func uiTooltip(_ *ui.Context, anchor ui.Element, text string) ui.Element {
+	if text != "" {
+		anchor.Description(text).Tooltip(text)
 	}
-	return sideTop
-}
-
-func attachOverlay(e, anchor ui.Element, p overlayPlacement, gap float32) {
-	if p == placementBottom {
-		e.AttachTo(anchor, ui.AnchorBottom, ui.AnchorTop).Margin(gap, 0, 0, 0)
-	} else {
-		e.AttachTo(anchor, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, gap, 0)
-	}
-	e.AttachedOrigin()
-}
-
-type popoverProps struct {
-	Placement overlayPlacement
-}
-
-func uiPopover(c *ui.Context, anchor ui.Element, open *bool, p popoverProps, content func()) ui.Element {
-	if anchor.Clicked() {
-		*open = !*open
-	}
-	tk := tokensOf(c)
-	return ui.PopoverBase(c, anchor, open, func(panel ui.Element) {
-		attachOverlay(panel, anchor, p.Placement, 6)
-		panel.Padding(12).Radius(tk.BorderRadius).MinWidth(120).
-			Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize).
-			Transition(towardSide(popupTransition(), p.Placement.side()))
-		tk.Elevate(panel, boxShadowSecondary)
-		panel.Children(content)
-	})
-}
-
-var tipContentTransition = ui.ElementTransition{Duration: 120 * time.Millisecond, Ease: easeOut, Enter: &ui.Motion{}}
-
-func tipTransition(p overlayPlacement) ui.ElementTransition {
-	tr := towardSide(tooltipTransition(), p.side())
-	tr.Colors = true
-	return tr
-}
-
-func uiTooltip(c *ui.Context, anchor ui.Element, text string) ui.Element {
-	if text == "" {
-		return ui.Element{}
-	}
-	anchor.Description(text)
-	tk := tokensOf(c)
-	return ui.TooltipBase(c, anchor, func(tip ui.Element) {
-		attachOverlay(tip, anchor, placementTop, 6)
-		tip.Padding(4, 8).Radius(tk.BorderRadiusSM).MaxWidth(320).
-			Background(tk.BgElevated).TextColor(tk.TextLabel).FontSize(tk.FontSizeSM).
-			Transition(tipTransition(placementTop))
-		tk.Elevate(tip, boxShadowTertiary)
-		tip.Children(func() {
-			ui.Row(c.Key(text)).Gap(6).Transition(tipContentTransition).Children(func() {
-				ui.Text(c, text)
-			})
-		})
-	})
+	return anchor
 }
 
 type menuItem struct {
-	Key      string
-	Label    string
-	Icon     *ui.SVG
-	Extra    string
-	Danger   bool
-	Disabled bool
-	Divider  bool
+	Key, Label, Extra         string
+	Icon                      *ui.SVG
+	Danger, Disabled, Divider bool
 }
 
 type dropdownMenuProps struct {
@@ -92,199 +21,288 @@ type dropdownMenuProps struct {
 }
 
 func (p dropdownMenuProps) resolveItems() []menuItem {
-	if p.ItemsFunc != nil {
-		return p.ItemsFunc()
-	}
-	return p.Items
-}
-
-var menuItemTransition = ui.ElementTransition{Duration: 150 * time.Millisecond, Ease: easeOut, Colors: true}
-
-func staggeredPopupItemTransition(index int) ui.ElementTransition {
-	capped := min(max(index, 0), 8)
-	anim := ui.Animation{
-		Duration:  popupItemFadeDuration,
-		Ease:      easeOut,
-		Delay:     popupItemStaggerBaseDelay + time.Duration(capped)*popupItemStaggerStep,
-		NonMotion: true,
-	}
-	return ui.ElementTransition{
-		Animation:    &anim,
-		ExitDuration: -1,
-		ExitDelay:    -1,
-		Colors:       true,
-		Enter:        &ui.Motion{},
-	}
-}
-
-type slidingHighlightState struct {
-	hasTarget bool
-	lastKey   string
-	curX      float32
-	curY      float32
-	curW      float32
-	curH      float32
-	curAlpha  float32
-}
-
-func applySlidingHighlight(c *ui.Context, container ui.Element, st *slidingHighlightState, activeKey string, activeRect ui.Rect, color ui.Color, radius float32) {
-	if c.Instant() {
-		return
-	}
-	contRect := container.Bounds()
-	if contRect.W <= 0 || contRect.H <= 0 {
-		return
-	}
-
-	fadeAnim := ui.Animation{
-		Duration:  120 * time.Millisecond,
-		Ease:      easeOut,
-		NonMotion: true,
-	}
-	if activeKey == "" || activeRect.W <= 0 || activeRect.H <= 0 {
-		if !st.hasTarget {
-			return
-		}
-		alpha := container.AnimateTo("hl-alpha", 0, fadeAnim)
-		st.curAlpha = alpha
-		if alpha <= 0.001 {
-			st.hasTarget = false
-			st.lastKey = ""
-			return
-		}
-		paintSlidingHighlight(container, st.curX, st.curY, st.curW, st.curH, color, alpha, radius)
-		return
-	}
-
-	localX := activeRect.X - contRect.X
-	localY := activeRect.Y - contRect.Y
-	localW := activeRect.W
-	localH := activeRect.H
-
-	if !st.hasTarget {
-		st.hasTarget = true
-		st.lastKey = activeKey
-		st.curX = container.Jump("hl-x", localX)
-		st.curY = container.Jump("hl-y", localY)
-		st.curW = container.Jump("hl-w", localW)
-		st.curH = container.Jump("hl-h", localH)
-		container.Jump("hl-alpha", 0)
-	} else if activeKey != st.lastKey {
-		st.lastKey = activeKey
-	}
-
-	moveAnim := ui.Animation{Duration: popupHighlightMoveDuration, Ease: ui.EaseInOut}
-	st.curX = container.AnimateTo("hl-x", localX, moveAnim)
-	st.curY = container.AnimateTo("hl-y", localY, moveAnim)
-	st.curW = container.AnimateTo("hl-w", localW, moveAnim)
-	st.curH = container.AnimateTo("hl-h", localH, moveAnim)
-	st.curAlpha = container.AnimateTo("hl-alpha", 1, fadeAnim)
-
-	paintSlidingHighlight(container, st.curX, st.curY, st.curW, st.curH, color, st.curAlpha, radius)
-}
-
-func paintSlidingHighlight(container ui.Element, x, y, w, h float32, color ui.Color, alpha, radius float32) {
-	if alpha <= 0.001 || w <= 0 || h <= 0 || color.A == 0 {
-		return
-	}
-	fill := color.Alpha(float32(color.A) / 255 * alpha)
-	container.Draw(func(p *ui.Painter, cr ui.Rect) {
-		p.Fill(ui.Rect{X: cr.X + x, Y: cr.Y + y, W: w, H: h}, fill, radius)
-	})
+	return pick(p.ItemsFunc != nil, p.ItemsFunc, func() []menuItem { return p.Items })()
 }
 
 func uiDropdownMenu(c *ui.Context, open *bool, p dropdownMenuProps, trigger func(t ui.Element)) string {
-	tk := tokensOf(c)
 	m := ui.MenuBase(c, open)
 	trigger(m.Trigger)
-	chosen := ""
-	m.Popup(func(panel ui.Element) {
-		panel.Margin(6, 0, 0, 0).Padding(4).Radius(tk.BorderRadius).MinWidth(220).
-			Background(tk.BgElevated).Transition(popupTransition()).AttachedOrigin()
-		tk.Elevate(panel, boxShadowSecondary)
-		panel.Children(func() { menuRows(c, tk, panel, m, p.resolveItems(), &chosen) })
-	})
-	return chosen
-}
-
-func renderMenuItem(c *ui.Context, tk *uiTokens, m ui.MenuParts, it menuItem, idx int, useStaticHighlight bool) ui.Element {
-	item := m.Item().Disabled(it.Disabled).
-		PaddingY(6).PaddingX(12).MinHeight(32).Radius(tk.BorderRadiusSM).AlignSelf(ui.Stretch).
-		FontSize(14).Transition(staggeredPopupItemTransition(idx))
-	fg, icon := tk.Text, tk.TextSecondary
-	if it.Danger {
-		fg, icon = tk.Error, tk.Error
-	}
-	switch {
-	case it.Disabled:
-		fg, icon = tk.TextDisabled, tk.TextDisabled
-		item.Opacity(0.5)
-	case item.Pressed():
-		item.Background(tk.FillSecondary)
-	case useStaticHighlight && item.Highlighted() && it.Danger:
-		item.Background(tk.ErrorBg)
-	case useStaticHighlight && item.Highlighted():
-		item.Background(tk.FillTertiary)
-	}
-	item.TextColor(fg)
-	item.Children(func() {
-		ui.Row(c).Grow(1).Children(func() {
-			if it.Icon != nil {
-				ui.Icon(c, it.Icon).FontSize(14).TextColor(icon).Margin(0, 12, 0, 0)
-			}
-			ui.Text(c, it.Label).Grow(1).SingleLine()
-			if it.Extra != "" {
-				ui.Text(c, it.Extra).Font("monospace").FontSize(12).TextColor(tk.TextTertiary).Padding(0, 0, 0, 16).SingleLine()
-			}
-		})
-	})
-	return item
+	return renderMenuPopup(c, m, p.resolveItems(), 6)
 }
 
 func uiContextMenu(c *ui.Context, target ui.Element, p dropdownMenuProps) string {
-	tk := tokensOf(c)
 	open := ui.Local(target, "contextMenu", func() bool { return false })
-	m := ui.ContextMenuBase(c, target, open)
-	chosen := ""
+	return renderMenuPopup(c, ui.ContextMenuBase(c, target, open), p.resolveItems(), 0)
+}
+
+func renderMenuPopup(c *ui.Context, m ui.MenuParts, items []menuItem, topMargin float32) string {
+	tk, chosen := tokensOf(c), ""
 	m.Popup(func(panel ui.Element) {
-		panel.Padding(4).Radius(tk.BorderRadius).MinWidth(220).
-			Background(tk.BgElevated).Transition(popupTransition()).AttachedOrigin()
-		tk.Elevate(panel, boxShadowSecondary)
-		panel.Children(func() { menuRows(c, tk, panel, m, p.resolveItems(), &chosen) })
+		if topMargin > 0 {
+			panel.Margin(topMargin, 0, 0, 0)
+		}
+		tk.Elevate(panel.Padding(4).Radius(tk.BorderRadius).MinWidth(220).Background(tk.BgElevated), boxShadowSecondary)
+		panel.Children(func() {
+			for i, it := range items {
+				if it.Divider {
+					ui.Box(c.Key(i)).Height(1).Margin(4, 0).AlignSelf(ui.Stretch).Background(tk.Border)
+					continue
+				}
+				el := m.Item().Disabled(it.Disabled).Padding(6, 12).MinHeight(32).Radius(tk.BorderRadiusSM).AlignSelf(ui.Stretch).FontSize(14)
+				fg, icon := pick(it.Danger, tk.Error, tk.Text), pick(it.Danger, tk.Error, tk.TextSecondary)
+				switch {
+				case it.Disabled:
+					fg, icon = tk.TextDisabled, tk.TextDisabled
+					el.Opacity(0.5)
+				case el.Pressed():
+					el.Background(tk.FillSecondary)
+				case el.Highlighted() && it.Danger:
+					el.Background(tk.ErrorBg)
+				case el.Highlighted():
+					el.Background(tk.FillTertiary)
+				}
+				el.TextColor(fg).Children(func() {
+					ui.Row(c).Grow(1).Children(func() {
+						if it.Icon != nil {
+							ui.Icon(c, it.Icon).FontSize(14).TextColor(icon).Margin(0, 12, 0, 0)
+						}
+						ui.Text(c, it.Label).Grow(1).SingleLine()
+						if it.Extra != "" {
+							ui.Text(c, it.Extra).Font("monospace").FontSize(12).TextColor(tk.TextTertiary).Padding(0, 0, 0, 16).SingleLine()
+						}
+					})
+				})
+				if el.Clicked() && !it.Disabled {
+					chosen = it.Key
+				}
+			}
+		})
 	})
 	return chosen
 }
 
-func menuRows(c *ui.Context, tk *uiTokens, container ui.Element, m ui.MenuParts, items []menuItem, chosen *string) {
-	hlState := ui.Local(container, "menu-hl", func() slidingHighlightState { return slidingHighlightState{} })
-	useStatic := c.Instant() || container.Bounds().W <= 0
-	hlKey := ""
-	var hlRect ui.Rect
-	hlColor := tk.FillTertiary
+type alertType int
 
-	rowIdx := 0
-	for i, it := range items {
-		if it.Divider {
-			ui.Box(c.Key(i)).Height(1).Margin(4, 0).AlignSelf(ui.Stretch).Background(tk.Border)
-			continue
-		}
-		el := renderMenuItem(c.Key(i), tk, m, it, rowIdx, useStatic)
-		rowIdx++
-		if !it.Disabled && el.Highlighted() {
-			hlKey = it.Key
-			if hlKey == "" {
-				hlKey = it.Label
-			}
-			hlRect = el.Bounds()
-			if it.Danger {
-				hlColor = tk.ErrorBg
-			} else {
-				hlColor = tk.FillTertiary
-			}
-		}
-		if el.Clicked() && !it.Disabled {
-			*chosen = it.Key
-		}
+const (
+	alertInfo alertType = iota
+	alertSuccess
+	alertWarning
+	alertError
+)
+
+type alertProps struct {
+	Type        alertType
+	Description string
+}
+
+func uiAlert(c *ui.Context, title string, p alertProps) ui.Element {
+	tk := tokensOf(c)
+	accent, icon := tk.Info, iconInfo
+	switch p.Type {
+	case alertSuccess:
+		accent, icon = tk.Success, iconCircleCheck
+	case alertWarning:
+		accent, icon = tk.Warning, iconTriangleAlert
+	case alertError:
+		accent, icon = tk.Error, iconCircleX
 	}
-	applySlidingHighlight(c, container, hlState, hlKey, hlRect, hlColor, tk.BorderRadiusSM)
+	hasDesc := p.Description != ""
+	padY, padX, glyph := pick(hasDesc, float32(12), 10), pick(hasDesc, float32(14), 12), pick(hasDesc, float32(18), 16)
+	return ui.Row(c).Gap(10).Padding(padY, padX).AlignSelf(ui.Stretch).AlignItems(ui.Start).Radius(tk.BorderRadius).FontSize(14).TextColor(tk.Text).Background(accent.Alpha(0.08)).InsetShadow(0, 0, 0, 1, accent.Alpha(0.14)).Children(func() {
+		uiRow(c, 0, func() { ui.Icon(c, icon()).FontSize(glyph).TextColor(accent) }).Height(20).Shrink(0)
+		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+			ui.Text(c, title).FontWeight(500).LineHeight(20.0 / 14)
+			if hasDesc {
+				ui.Text(c, p.Description).FontSize(13).LineHeight(20.0 / 13).TextColor(tk.TextSecondary)
+			}
+		})
+	})
+}
+
+type modalProps struct {
+	Title, OkText, CancelText, CloseLabel string
+	Width                                 float32
+	OkDisabled                            bool
+}
+
+func uiDialogShell(c *ui.Context, open *bool, width float32, content func(panel ui.Element)) {
+	tk := tokensOf(c)
+	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
+		backdrop.Padding(32, 16).Background(tk.BgContainer.Alpha(0.6))
+		tk.Elevate(panel.Width(pick(width == 0, float32(520), width)).MaxWidthPercent(100).MaxHeightPercent(100).Radius(24).Clip().Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize), boxShadow)
+		content(panel)
+	})
+}
+
+func uiModal(c *ui.Context, open *bool, p modalProps, content, onOk func()) {
+	tk := tokensOf(c)
+	uiDialogShell(c, open, p.Width, func(panel ui.Element) {
+		panel.Children(func() {
+			if p.Title != "" {
+				ui.Row(c).MinHeight(56).Padding(20, 64, 12, 24).Children(func() { ui.Text(c, p.Title).FontSize(18).FontWeight(700) })
+			}
+			ui.Scroll(c).Shrink(1).Children(func() {
+				col := ui.Column(c).Padding(0, 24, 20, 24)
+				if p.Title == "" {
+					col.Padding(24)
+				}
+				col.Children(content)
+			})
+			ui.Row(c).Gap(12).Padding(16, 24, 24, 24).Justify(ui.End).Children(func() {
+				uiClickBtn(c, textOr(p.CancelText, "Cancel"), buttonProps{}, func() { *open = false })
+				uiClickBtn(c, textOr(p.OkText, "OK"), buttonProps{Variant: buttonPrimary, Disabled: p.OkDisabled}, onOk)
+			})
+			onClick(dialogCloseButton(c, tk, 18).Label(textOr(p.CloseLabel, "Close")).Absolute().Top(16).Right(16).Radius(12), func() { *open = false })
+		})
+	})
+}
+
+func dialogCloseButton(c *ui.Context, tk *uiTokens, glyph float32) ui.Element {
+	b := hoverBg(ui.ButtonBase(c).Label("Close").Size(32, 32).Radius(8).Cursor(ui.CursorPointer), tk.FillSecondary)
+	return b.TextColor(pick(b.Hovered(), tk.Text, tk.TextTertiary)).Children(func() { ui.Icon(c, iconX()).FontSize(glyph) })
+}
+
+func pick[T any](cond bool, a, b T) T {
+	if cond {
+		return a
+	}
+	return b
+}
+
+func onChange[T comparable](v *T, render, fn func()) {
+	before := *v
+	render()
+	if *v != before {
+		fn()
+	}
+}
+
+func onClick(el ui.Element, fn func()) {
+	if el.Clicked() {
+		fn()
+	}
+}
+
+func onSubmit(el ui.Element, fn func()) {
+	if el.Submitted() {
+		fn()
+	}
+}
+
+func onChanged(el ui.Element, fn func()) {
+	if el.Changed() {
+		fn()
+	}
+}
+
+func uiClickBtn(c *ui.Context, label string, p buttonProps, fn func()) {
+	onClick(uiButton(c, label, p), fn)
+}
+
+func uiClickIcon(c *ui.Context, svg *ui.SVG, p actionIconProps, fn func()) {
+	onClick(uiActionIcon(c, svg, p), fn)
+}
+
+func hoverBg(el ui.Element, bg ui.Color) ui.Element {
+	if el.Hovered() {
+		el.Background(bg)
+	}
+	return el
+}
+
+func uiAlertIf(cond bool, c *ui.Context, title string, p alertProps) {
+	if cond {
+		uiAlert(c, title, p)
+	}
+}
+
+func onSelect(c *ui.Context, val *string, p selectProps, label string, fn func()) {
+	onChange(val, func() { uiSelect(c, val, p).Label(label) }, fn)
+}
+
+func onSwitch(c *ui.Context, val *bool, label string, fn func()) {
+	onChange(val, func() { ui.Switch(c, val).Cursor(ui.CursorPointer).Label(label) }, fn)
+}
+
+func textOr(s, fallback string) string { return pick(s == "", fallback, s) }
+
+func uiCol(c *ui.Context, gap float32, fn func()) ui.Element {
+	return ui.Column(c).Gap(gap).AlignSelf(ui.Stretch).Children(fn)
+}
+
+func uiRow(c *ui.Context, gap float32, fn func()) ui.Element {
+	return ui.Row(c).Gap(gap).AlignItems(ui.Center).Children(fn)
+}
+
+func uiH2(c *ui.Context, tk *uiTokens, s string) ui.Element {
+	return ui.Text(c, s).FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
+}
+
+func uiField(c *ui.Context, tk *uiTokens, label string, body func()) {
+	ui.Column(c).Gap(4).FillWidth().Children(func() {
+		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(tk.TextSecondary)
+		body()
+	})
+}
+
+func uiFieldInput(c *ui.Context, tk *uiTokens, title string, v *string, p inputProps, a11y string) (el ui.Element) {
+	uiField(c, tk, title, func() { el = uiInput(c, v, p).Label(a11y) })
+	return el
+}
+
+func uiFieldTextArea(c *ui.Context, tk *uiTokens, title string, v *string, p textAreaProps, a11y string) (el ui.Element) {
+	uiField(c, tk, title, func() { el = uiTextArea(c, v, p).Label(a11y) })
+	return el
+}
+
+func uiFieldSelect(c *ui.Context, tk *uiTokens, title string, v *string, p selectProps, a11y string) (el ui.Element) {
+	uiField(c, tk, title, func() { el = uiSelect(c, v, p).Label(a11y) })
+	return el
+}
+
+func uiRowBetween(c *ui.Context, gap float32, content func()) ui.Element {
+	return uiRow(c, gap, content).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch)
+}
+
+func uiWidthBox(c *ui.Context, w float32, content func()) ui.Element {
+	return ui.Box(c).Width(w).Children(content)
+}
+
+func uiGrowCol(c *ui.Context, content func()) ui.Element {
+	return ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(content)
+}
+
+type uiFieldSpec struct {
+	label string
+	body  func()
+}
+
+func uiFieldCols(c *ui.Context, tk *uiTokens, gap float32, cols ...uiFieldSpec) ui.Element {
+	return ui.Row(c).Gap(gap).AlignItems(ui.Start).AlignSelf(ui.Stretch).Children(func() {
+		for _, col := range cols {
+			uiGrowCol(c, func() { uiField(c, tk, col.label, col.body) })
+		}
+	})
+}
+
+func uiBusyBanner(c *ui.Context, tk *uiTokens, key string, w *Workbench, fs float32) {
+	if !w.IsBusy() {
+		return
+	}
+	uiRowBetween(c.Key(key), 12, func() {
+		ui.Text(c, w.BusyLabel()).FontSize(fs).FontWeight(500).TextColor(tk.Text).Grow(1).SingleLine()
+		uiClickBtn(c, "取消操作", buttonProps{Size: sizeSmall}, w.CancelBusyTask)
+	}).Padding(12, 16).Radius(12).Background(tk.PrimaryBg)
+}
+
+func uiCountTab(c *ui.Context, tk *uiTokens, key, label, a11y, count string, active bool, h, px float32, activeWeight int) bool {
+	btn := ui.ButtonBase(c.Key(key)).Height(h).Padding(4, px).Gap(6).Radius(40).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(a11y)
+	if active {
+		btn.Background(tk.FillTertiary)
+	}
+	btn.TextColor(pick(active || btn.Hovered(), tk.Text, tk.TextSecondary)).FontWeight(pick(active, activeWeight, 500)).Children(func() {
+		ui.Text(c, label).FontSize(14).SingleLine()
+		ui.Text(c, count).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
+	})
+	return btn.Clicked()
 }

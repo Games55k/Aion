@@ -12,14 +12,11 @@ import (
 	"aion/backend/projects"
 )
 
-// Handler dispatches safe local RPC methods against an open backend.App and
-// emits ChangeEvents after committed mutations.
 type Handler struct {
 	app      *backend.App
 	onChange func(ChangeEvent)
 }
 
-// NewHandler creates an IPC handler backed by app. onChange is optional.
 func NewHandler(app *backend.App, onChange func(ChangeEvent)) *Handler {
 	return &Handler{app: app, onChange: onChange}
 }
@@ -30,483 +27,247 @@ func (h *Handler) notify(ev ChangeEvent) {
 	}
 }
 
-func decodeParams(raw json.RawMessage, dst any) error {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil
+func withReq[R any](v, msg string, fn func() (R, error)) (R, error) {
+	if strings.TrimSpace(v) == "" {
+		var zero R
+		return zero, fmt.Errorf("%w: %s", model.ErrInvalid, msg)
 	}
-	if err := json.Unmarshal(raw, dst); err != nil {
-		return fmt.Errorf("%w: invalid parameters: %v", model.ErrInvalid, err)
-	}
-	return nil
+	return fn()
 }
 
-// Call executes one named RPC method against the local backend.
-func (h *Handler) Call(ctx context.Context, method string, rawParams json.RawMessage) (any, error) {
+func nonNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+func rpc[P, R any](raw json.RawMessage, fn func(P) (R, error)) (any, error) {
+	var p P
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, fmt.Errorf("%w: invalid parameters: %v", model.ErrInvalid, err)
+		}
+	}
+	return fn(p)
+}
+
+func rpcMut[P, R any](h *Handler, raw json.RawMessage, fn func(P) (R, error), evFn func(P, R) ChangeEvent) (any, error) {
+	return rpc(raw, func(p P) (R, error) {
+		res, err := fn(p)
+		if err == nil {
+			h.notify(evFn(p, res))
+		}
+		return res, err
+	})
+}
+
+func rpcID[R any](raw json.RawMessage, fn func(string) (R, error)) (any, error) {
+	return rpc(raw, func(p IDParams) (R, error) {
+		return withReq(p.ID, "id is required", func() (R, error) { return fn(p.ID) })
+	})
+}
+
+func rpcProject[P any](h *Handler, raw json.RawMessage, fn func(P) (model.Project, error)) (any, error) {
+	return rpcMut(h, raw, fn, func(_ P, res model.Project) ChangeEvent { return ChangeEvent{Scope: ScopeProjects, ProjectID: res.ID} })
+}
+
+func rpcTask[P any](h *Handler, raw json.RawMessage, fn func(P) (model.Task, error)) (any, error) {
+	return rpcMut(h, raw, fn, func(_ P, res model.Task) ChangeEvent {
+		return ChangeEvent{Scope: ScopeTasks, ProjectID: res.ProjectID, TaskID: res.ID}
+	})
+}
+
+func rpcJob[P any](h *Handler, raw json.RawMessage, fn func(P) (model.JobApplication, error)) (any, error) {
+	return rpcMut(h, raw, fn, func(_ P, res model.JobApplication) ChangeEvent { return ChangeEvent{Scope: ScopeJobs, JobID: res.ID} })
+}
+
+func rpcJobEv[P any](h *Handler, raw json.RawMessage, fn func(P) (model.JobApplicationEvent, error)) (any, error) {
+	return rpcMut(h, raw, fn, func(_ P, ev model.JobApplicationEvent) ChangeEvent {
+		return ChangeEvent{Scope: ScopeJobs, JobID: ev.ApplicationID}
+	})
+}
+
+func rpcTrash(h *Handler, raw json.RawMessage, del func(string) error, ev func(string) ChangeEvent) (any, error) {
+	return rpcID(raw, func(id string) (OKResult, error) {
+		err := del(id)
+		if err == nil {
+			h.notify(ev(id))
+		}
+		return OKResult{OK: true}, err
+	})
+}
+
+func (h *Handler) Call(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	switch method {
 	case MethodWorkspaceSummary:
 		return h.workspaceSummary(ctx)
-
 	case MethodProjectsList:
-		var p ListProjectsParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		list, err := h.app.Projects.ListProjects(ctx, projects.ProjectFilter{Archived: p.Archived})
-		if err != nil {
-			return nil, err
-		}
-		if list == nil {
-			list = []model.Project{}
-		}
-		return list, nil
-
+		return rpc(raw, func(p ListProjectsParams) ([]model.Project, error) {
+			list, err := h.app.Projects.ListProjects(ctx, p)
+			return nonNil(list), err
+		})
 	case MethodProjectsCreate:
-		var p CreateProjectParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		created, err := h.app.Projects.CreateProject(ctx, projects.ProjectInput{
-			Name:        p.Name,
-			Icon:        p.Icon,
-			Description: p.Description,
-		})
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeProjects, ProjectID: created.ID})
-		return created, nil
-
+		return rpcProject(h, raw, func(p CreateProjectParams) (model.Project, error) { return h.app.Projects.CreateProject(ctx, p) })
 	case MethodProjectsUpdate:
-		var p UpdateProjectParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.ID) == "" {
-			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
-		}
-		updated, err := h.app.Projects.PatchProject(ctx, p.ID, projects.ProjectPatch{
-			Name: p.Name, Icon: p.Icon, Description: p.Description,
-		})
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeProjects, ProjectID: updated.ID})
-		return updated, nil
-
-	case MethodProjectsArchive:
-		var p ArchiveProjectParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.ID) == "" {
-			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
-		}
-		updated, err := h.app.Projects.ArchiveProject(ctx, p.ID, p.Archived)
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeProjects, ProjectID: updated.ID})
-		return updated, nil
-
-	case MethodProjectsTrash:
-		var p IDParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.ID) == "" {
-			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
-		}
-		if err := h.app.Projects.DeleteProject(ctx, p.ID); err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeTrash, ProjectID: p.ID})
-		return OKResult{OK: true}, nil
-
-	case MethodTasksList:
-		var p ListTasksParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.ProjectID) == "" {
-			return nil, fmt.Errorf("%w: project_id is required", model.ErrInvalid)
-		}
-		list, err := h.app.Projects.ListTasks(ctx, p.ProjectID, projects.TaskFilter{
-			Query:    p.Query,
-			Tags:     p.Tags,
-			Status:   p.Status,
-			Priority: p.Priority,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if list == nil {
-			list = []model.Task{}
-		}
-		return list, nil
-
-	case MethodTasksSearch:
-		var p SearchTasksParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		tasks, err := h.app.Projects.SearchTasks(ctx, projects.SearchTasksFilter{
-			ProjectID:       p.ProjectID,
-			IncludeArchived: p.IncludeArchived,
-			Query:           p.Query,
-			Tags:            p.Tags,
-			Status:          p.Status,
-			Priority:        p.Priority,
-			DueBefore:       p.DueBefore,
-			DueAfter:        p.DueAfter,
-			HasDueDate:      p.HasDueDate,
-		})
-		if err != nil {
-			return nil, err
-		}
-		limit := p.Limit
-		if limit <= 0 {
-			limit = 50
-		} else if limit > 200 {
-			limit = 200
-		}
-		if len(tasks) > limit {
-			tasks = tasks[:limit]
-		}
-		if len(tasks) == 0 {
-			return []TaskSearchItem{}, nil
-		}
-		allProjects, err := h.app.Projects.ListProjects(ctx, projects.ProjectFilter{})
-		if err != nil {
-			return nil, err
-		}
-		projNames := make(map[string]string, len(allProjects))
-		for _, proj := range allProjects {
-			projNames[proj.ID] = proj.Name
-		}
-		out := make([]TaskSearchItem, 0, len(tasks))
-		for _, t := range tasks {
-			out = append(out, TaskSearchItem{
-				Task:        t,
-				ProjectName: projNames[t.ProjectID],
+		return rpcProject(h, raw, func(p UpdateProjectParams) (model.Project, error) {
+			return withReq(p.ID, "id is required", func() (model.Project, error) {
+				return h.app.Projects.PatchProject(ctx, p.ID, projects.ProjectPatch{Name: p.Name, Icon: p.Icon, Description: p.Description})
 			})
-		}
-		return out, nil
-
+		})
+	case MethodProjectsArchive:
+		return rpcProject(h, raw, func(p ArchiveProjectParams) (model.Project, error) {
+			return withReq(p.ID, "id is required", func() (model.Project, error) { return h.app.Projects.ArchiveProject(ctx, p.ID, p.Archived) })
+		})
+	case MethodProjectsTrash:
+		return rpcTrash(h, raw, func(id string) error { return h.app.Projects.DeleteProject(ctx, id) }, func(id string) ChangeEvent { return ChangeEvent{Scope: ScopeTrash, ProjectID: id} })
+	case MethodTasksList:
+		return rpc(raw, func(p ListTasksParams) ([]model.Task, error) {
+			return withReq(p.ProjectID, "project_id is required", func() ([]model.Task, error) {
+				list, err := h.app.Projects.ListTasks(ctx, p.ProjectID, projects.TaskFilter{Query: p.Query, Tags: p.Tags, Status: p.Status, Priority: p.Priority})
+				return nonNil(list), err
+			})
+		})
+	case MethodTasksSearch:
+		return rpc(raw, func(p SearchTasksParams) ([]TaskSearchItem, error) {
+			tasks, err := h.app.Projects.SearchTasks(ctx, projects.SearchTasksFilter{
+				ProjectID: p.ProjectID, IncludeArchived: p.IncludeArchived, Query: p.Query, Tags: p.Tags,
+				Status: p.Status, Priority: p.Priority, DueBefore: p.DueBefore, DueAfter: p.DueAfter, HasDueDate: p.HasDueDate,
+			})
+			if err != nil {
+				return nil, err
+			}
+			limit := 50
+			if p.Limit > 0 {
+				limit = min(p.Limit, 200)
+			}
+			if tasks = tasks[:min(len(tasks), limit)]; len(tasks) == 0 {
+				return []TaskSearchItem{}, nil
+			}
+			allProjects, err := h.app.Projects.ListProjects(ctx, projects.ProjectFilter{})
+			if err != nil {
+				return nil, err
+			}
+			projNames := make(map[string]string, len(allProjects))
+			for _, proj := range allProjects {
+				projNames[proj.ID] = proj.Name
+			}
+			out := make([]TaskSearchItem, len(tasks))
+			for i, t := range tasks {
+				out[i] = TaskSearchItem{Task: t, ProjectName: projNames[t.ProjectID]}
+			}
+			return out, nil
+		})
 	case MethodTasksAttach:
-		var p AttachTaskFileParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.TaskID) == "" || strings.TrimSpace(p.Path) == "" {
-			return nil, fmt.Errorf("%w: task_id and path are required", model.ErrInvalid)
-		}
-		task, err := h.app.Projects.GetTask(ctx, p.TaskID)
-		if err != nil {
-			return nil, err
-		}
-		att, err := h.app.Attachments.Import(ctx, p.TaskID, p.Path)
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeTasks, ProjectID: task.ProjectID, TaskID: task.ID})
-		return att, nil
-
+		return rpc(raw, func(p AttachTaskFileParams) (model.Attachment, error) {
+			if strings.TrimSpace(p.TaskID) == "" || strings.TrimSpace(p.Path) == "" {
+				return model.Attachment{}, fmt.Errorf("%w: task_id and path are required", model.ErrInvalid)
+			}
+			task, err := h.app.Projects.GetTask(ctx, p.TaskID)
+			if err != nil {
+				return model.Attachment{}, err
+			}
+			att, err := h.app.Attachments.Import(ctx, p.TaskID, p.Path)
+			if err == nil {
+				h.notify(ChangeEvent{Scope: ScopeTasks, ProjectID: task.ProjectID, TaskID: task.ID})
+			}
+			return att, err
+		})
 	case MethodTasksGet:
-		var p IDParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.ID) == "" {
-			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
-		}
-		task, err := h.app.Projects.GetTask(ctx, p.ID)
-		if err != nil {
-			return nil, err
-		}
-		atts, err := h.app.Attachments.List(ctx, p.ID)
-		if err != nil {
-			return nil, err
-		}
-		if atts == nil {
-			atts = []model.Attachment{}
-		}
-		return TaskDetail{Task: task, Attachments: atts}, nil
-
+		return rpcID(raw, func(id string) (TaskDetail, error) {
+			task, err := h.app.Projects.GetTask(ctx, id)
+			if err != nil {
+				return TaskDetail{}, err
+			}
+			atts, err := h.app.Attachments.List(ctx, id)
+			return TaskDetail{Task: task, Attachments: nonNil(atts)}, err
+		})
 	case MethodTasksCreate:
-		var p CreateTaskParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.ProjectID) == "" {
-			return nil, fmt.Errorf("%w: project_id is required", model.ErrInvalid)
-		}
-		created, err := h.app.Projects.CreateTask(ctx, p.ProjectID, projects.TaskInput{
-			Title:       p.Title,
-			Description: p.Description,
-			Status:      p.Status,
-			Priority:    p.Priority,
-			Tags:        p.Tags,
-			Subtasks:    p.Subtasks,
-			DueDate:     p.DueDate,
+		return rpcTask(h, raw, func(p CreateTaskParams) (model.Task, error) {
+			return withReq(p.ProjectID, "project_id is required", func() (model.Task, error) {
+				return h.app.Projects.CreateTask(ctx, p.ProjectID, projects.TaskInput{
+					Title: p.Title, Description: p.Description, Status: p.Status, Priority: p.Priority, Tags: p.Tags, Subtasks: p.Subtasks, DueDate: p.DueDate,
+				})
+			})
 		})
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeTasks, ProjectID: created.ProjectID, TaskID: created.ID})
-		return created, nil
-
 	case MethodTasksUpdate:
-		var p UpdateTaskParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.ID) == "" {
-			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
-		}
-		updated, err := h.app.Projects.PatchTask(ctx, p.ID, projects.TaskPatch{
-			Title: p.Title, Description: p.Description, Status: p.Status,
-			Priority: p.Priority, Tags: p.Tags, Subtasks: p.Subtasks, DueDate: p.DueDate,
+		return rpcTask(h, raw, func(p UpdateTaskParams) (model.Task, error) {
+			return withReq(p.ID, "id is required", func() (model.Task, error) {
+				return h.app.Projects.PatchTask(ctx, p.ID, projects.TaskPatch{
+					Title: p.Title, Description: p.Description, Status: p.Status, Priority: p.Priority, Tags: p.Tags, Subtasks: p.Subtasks, DueDate: p.DueDate,
+				})
+			})
 		})
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeTasks, ProjectID: updated.ProjectID, TaskID: updated.ID})
-		return updated, nil
-
 	case MethodTasksMove:
-		var p MoveTaskParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.ID) == "" {
-			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
-		}
-		moved, err := h.app.Projects.MoveTask(ctx, p.ID, p.Status, p.Index)
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeTasks, ProjectID: moved.ProjectID, TaskID: moved.ID})
-		return moved, nil
-
+		return rpcTask(h, raw, func(p MoveTaskParams) (model.Task, error) {
+			return withReq(p.ID, "id is required", func() (model.Task, error) { return h.app.Projects.MoveTask(ctx, p.ID, p.Status, p.Index) })
+		})
 	case MethodTasksTrash:
-		var p IDParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.ID) == "" {
-			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
-		}
-		var projectID string
-		if existing, err := h.app.Projects.GetTask(ctx, p.ID); err == nil {
-			projectID = existing.ProjectID
-		}
-		if err := h.app.Projects.DeleteTask(ctx, p.ID); err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeTrash, ProjectID: projectID, TaskID: p.ID})
-		return OKResult{OK: true}, nil
-
+		return rpcID(raw, func(id string) (OKResult, error) {
+			var projectID string
+			if existing, err := h.app.Projects.GetTask(ctx, id); err == nil {
+				projectID = existing.ProjectID
+			}
+			err := h.app.Projects.DeleteTask(ctx, id)
+			if err == nil {
+				h.notify(ChangeEvent{Scope: ScopeTrash, ProjectID: projectID, TaskID: id})
+			}
+			return OKResult{OK: true}, err
+		})
 	case MethodJobsList:
-		var p ListJobsParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		all, err := h.app.JobApplications.List(ctx)
-		if err != nil {
-			return nil, err
-		}
-		stats := jobapplications.ComputeStats(all)
-		filtered := jobapplications.FilterApplications(all, jobapplications.Filter{
-			View:        jobapplications.JobView(p.View),
-			Query:       p.Query,
-			Stage:       p.Stage,
-			Outcome:     p.Outcome,
-			AppliedDate: p.AppliedDate,
-		}, jobapplications.JobSort(p.Sort))
-		if filtered == nil {
-			filtered = []model.JobApplication{}
-		}
-		return ListJobsResult{Stats: stats, Applications: filtered}, nil
-
+		return rpc(raw, func(p ListJobsParams) (ListJobsResult, error) {
+			all, err := h.app.JobApplications.List(ctx)
+			if err != nil {
+				return ListJobsResult{}, err
+			}
+			filtered := jobapplications.FilterApplications(all, jobapplications.Filter{
+				View: jobapplications.JobView(p.View), Query: p.Query, Stage: p.Stage, Outcome: p.Outcome, AppliedDate: p.AppliedDate,
+			}, jobapplications.JobSort(p.Sort))
+			return ListJobsResult{Stats: jobapplications.ComputeStats(all), Applications: nonNil(filtered)}, nil
+		})
 	case MethodJobsGet:
-		var p IDParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.ID) == "" {
-			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
-		}
-		app, err := h.app.JobApplications.Get(ctx, p.ID)
-		if err != nil {
-			return nil, err
-		}
-		events, err := h.app.JobApplications.ListEvents(ctx, p.ID)
-		if err != nil {
-			return nil, err
-		}
-		if events == nil {
-			events = []model.JobApplicationEvent{}
-		}
-		return JobDetail{Application: app, Events: events}, nil
-
+		return rpcID(raw, func(id string) (JobDetail, error) {
+			app, err := h.app.JobApplications.Get(ctx, id)
+			if err != nil {
+				return JobDetail{}, err
+			}
+			events, err := h.app.JobApplications.ListEvents(ctx, id)
+			return JobDetail{Application: app, Events: nonNil(events)}, err
+		})
 	case MethodJobsCreate:
-		var p CreateJobParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		created, err := h.app.JobApplications.Create(ctx, jobapplications.CreateInput{
-			CompanyName:    p.CompanyName,
-			PositionName:   p.PositionName,
-			AppliedDate:    p.AppliedDate,
-			Stage:          p.Stage,
-			ApplicationURL: p.ApplicationURL,
-			Channel:        p.Channel,
-			Notes:          p.Notes,
-		})
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeJobs, JobID: created.ID})
-		return created, nil
-
+		return rpcJob(h, raw, func(p CreateJobParams) (model.JobApplication, error) { return h.app.JobApplications.Create(ctx, p) })
 	case MethodJobsUpdate:
-		var p UpdateJobParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.ID) == "" {
-			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
-		}
-		updated, err := h.app.JobApplications.PatchDetails(ctx, jobapplications.DetailsPatch{
-			ID: p.ID, CompanyName: p.CompanyName, PositionName: p.PositionName,
-			AppliedDate: p.AppliedDate, ApplicationURL: p.ApplicationURL,
-			Channel: p.Channel, Notes: p.Notes, ClosureReason: p.ClosureReason,
+		return rpcJob(h, raw, func(p UpdateJobParams) (model.JobApplication, error) {
+			return withReq(p.ID, "id is required", func() (model.JobApplication, error) { return h.app.JobApplications.PatchDetails(ctx, p) })
 		})
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeJobs, JobID: updated.ID})
-		return updated, nil
-
 	case MethodJobsChangeStage:
-		var p ChangeJobStageParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		updated, err := h.app.JobApplications.ChangeStage(ctx, jobapplications.ChangeStageInput{
-			ID:      p.ID,
-			ToStage: p.ToStage,
-			Note:    p.Note,
+		return rpcJob(h, raw, func(p ChangeJobStageParams) (model.JobApplication, error) {
+			return h.app.JobApplications.ChangeStage(ctx, p)
 		})
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeJobs, JobID: updated.ID})
-		return updated, nil
-
 	case MethodJobsAddNote:
-		var p AddJobNoteParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		ev, err := h.app.JobApplications.AddNoteEvent(ctx, jobapplications.AddNoteInput{
-			ApplicationID: p.ApplicationID,
-			Note:          p.Note,
-			OccurredDate:  p.OccurredDate,
+		return rpcJobEv(h, raw, func(p AddJobNoteParams) (model.JobApplicationEvent, error) {
+			return h.app.JobApplications.AddNoteEvent(ctx, p)
 		})
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeJobs, JobID: p.ApplicationID})
-		return ev, nil
-
 	case MethodJobsBackfillStage:
-		var p BackfillJobStageParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		ev, err := h.app.JobApplications.BackfillStageEvent(ctx, jobapplications.BackfillStageInput{
-			ApplicationID: p.ApplicationID,
-			Stage:         p.Stage,
-			OccurredDate:  p.OccurredDate,
-			Note:          p.Note,
+		return rpcJobEv(h, raw, func(p BackfillJobStageParams) (model.JobApplicationEvent, error) {
+			return h.app.JobApplications.BackfillStageEvent(ctx, p)
 		})
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeJobs, JobID: p.ApplicationID})
-		return ev, nil
-
 	case MethodJobsClose:
-		var p CloseJobParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		updated, err := h.app.JobApplications.Close(ctx, jobapplications.CloseInput{
-			ID:            p.ID,
-			Outcome:       p.Outcome,
-			Reason:        p.Reason,
-			StageOverride: p.StageOverride,
-		})
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeJobs, JobID: updated.ID})
-		return updated, nil
-
+		return rpcJob(h, raw, func(p CloseJobParams) (model.JobApplication, error) { return h.app.JobApplications.Close(ctx, p) })
 	case MethodJobsReopen:
-		var p ReopenJobParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		updated, err := h.app.JobApplications.Reopen(ctx, jobapplications.ReopenInput{
-			ID:   p.ID,
-			Note: p.Note,
-		})
-		if err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeJobs, JobID: updated.ID})
-		return updated, nil
-
+		return rpcJob(h, raw, func(p ReopenJobParams) (model.JobApplication, error) { return h.app.JobApplications.Reopen(ctx, p) })
 	case MethodJobsTrash:
-		var p IDParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.ID) == "" {
-			return nil, fmt.Errorf("%w: id is required", model.ErrInvalid)
-		}
-		if err := h.app.JobApplications.Delete(ctx, p.ID); err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeTrash, JobID: p.ID})
-		return OKResult{OK: true}, nil
-
+		return rpcTrash(h, raw, func(id string) error { return h.app.JobApplications.Delete(ctx, id) }, func(id string) ChangeEvent { return ChangeEvent{Scope: ScopeTrash, JobID: id} })
 	case MethodTrashList:
 		items, err := h.app.ListTrash(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if items == nil {
-			items = []model.TrashItem{}
-		}
-		return items, nil
-
+		return nonNil(items), err
 	case MethodTrashRestore:
-		var p RestoreTrashParams
-		if err := decodeParams(rawParams, &p); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(p.Kind) == "" || strings.TrimSpace(p.ID) == "" {
-			return nil, fmt.Errorf("%w: kind and id are required", model.ErrInvalid)
-		}
-		if err := h.app.RestoreTrash(ctx, p.Kind, p.ID); err != nil {
-			return nil, err
-		}
-		h.notify(ChangeEvent{Scope: ScopeTrash})
-		return OKResult{OK: true}, nil
-
+		return rpcMut(h, raw, func(p RestoreTrashParams) (OKResult, error) {
+			if strings.TrimSpace(p.Kind) == "" || strings.TrimSpace(p.ID) == "" {
+				return OKResult{}, fmt.Errorf("%w: kind and id are required", model.ErrInvalid)
+			}
+			return OKResult{OK: true}, h.app.RestoreTrash(ctx, p.Kind, p.ID)
+		}, func(RestoreTrashParams, OKResult) ChangeEvent { return ChangeEvent{Scope: ScopeTrash} })
 	default:
 		return nil, &RPCError{Code: ErrCodeUnknownMethod, Message: fmt.Sprintf("unknown method %q", method)}
 	}
@@ -517,49 +278,29 @@ func (h *Handler) workspaceSummary(ctx context.Context) (WorkspaceSummary, error
 	if err != nil {
 		return WorkspaceSummary{}, err
 	}
-	activeProjects := make([]ProjectSummaryItem, 0, len(allProjects))
-	archivedCount := 0
+	activeProjects, archivedCount := make([]ProjectSummaryItem, 0, len(allProjects)), 0
 	for _, p := range allProjects {
 		if p.Archived {
 			archivedCount++
 			continue
 		}
 		c := counts[p.ID]
-		item := ProjectSummaryItem{
-			Project:    p,
-			Planned:    c[model.Planned],
-			InProgress: c[model.InProgress],
-			Done:       c[model.Done],
-		}
-		item.Total = item.Planned + item.InProgress + item.Done
-		activeProjects = append(activeProjects, item)
+		activeProjects = append(activeProjects, ProjectSummaryItem{
+			Project: p, Planned: c[model.Planned], InProgress: c[model.InProgress], Done: c[model.Done],
+			Total: c[model.Planned] + c[model.InProgress] + c[model.Done],
+		})
 	}
-
 	allJobs, err := h.app.JobApplications.List(ctx)
 	if err != nil {
 		return WorkspaceSummary{}, err
 	}
-	stats := jobapplications.ComputeStats(allJobs)
-	activeJobs := jobapplications.FilterApplications(allJobs, jobapplications.Filter{
-		View: jobapplications.ViewActive,
-	}, jobapplications.SortUpdatedDesc)
-	if len(activeJobs) > 20 {
-		activeJobs = activeJobs[:20]
-	}
-	if activeJobs == nil {
-		activeJobs = []model.JobApplication{}
-	}
-
+	activeJobs := jobapplications.FilterApplications(allJobs, jobapplications.Filter{View: jobapplications.ViewActive}, jobapplications.SortUpdatedDesc)
 	trashCount, err := h.app.CountTrash(ctx)
 	if err != nil {
 		return WorkspaceSummary{}, err
 	}
-
 	return WorkspaceSummary{
-		Projects:      activeProjects,
-		ArchivedCount: archivedCount,
-		JobStats:      stats,
-		ActiveJobs:    activeJobs,
-		TrashCount:    trashCount,
+		Projects: activeProjects, ArchivedCount: archivedCount,
+		JobStats: jobapplications.ComputeStats(allJobs), ActiveJobs: nonNil(activeJobs[:min(len(activeJobs), 20)]), TrashCount: trashCount,
 	}, nil
 }

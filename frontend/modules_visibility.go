@@ -7,8 +7,6 @@ import (
 	"aion/backend"
 )
 
-// VisibleModules returns built-in modules not currently hidden by user preferences.
-// If every module were somehow marked hidden, the first registered module stays visible.
 func (w *Workbench) VisibleModules() []backend.ModuleDescriptor {
 	if len(w.modules) == 0 {
 		return nil
@@ -25,21 +23,8 @@ func (w *Workbench) VisibleModules() []backend.ModuleDescriptor {
 	return out
 }
 
-// IsModuleVisible reports whether modID is currently shown in the workbench navigation.
 func (w *Workbench) IsModuleVisible(modID string) bool {
-	if len(w.modules) == 0 {
-		return false
-	}
-	anyVisible := false
-	for _, m := range w.modules {
-		if !w.hiddenModules[m.ID] {
-			anyVisible = true
-			if m.ID == modID {
-				return true
-			}
-		}
-	}
-	return !anyVisible && w.modules[0].ID == modID
+	return slices.ContainsFunc(w.VisibleModules(), func(m backend.ModuleDescriptor) bool { return m.ID == modID })
 }
 
 func (w *Workbench) hiddenModulesList() []string {
@@ -58,20 +43,10 @@ func (w *Workbench) applyHiddenModules(ids []string) {
 	for _, id := range ids {
 		next[id] = true
 	}
-	// Never allow every registered module to disappear.
-	if len(w.modules) > 0 {
-		visibleCount := 0
-		for _, m := range w.modules {
-			if !next[m.ID] {
-				visibleCount++
-			}
-		}
-		if visibleCount == 0 {
-			delete(next, w.modules[0].ID)
-		}
+	if len(w.modules) > 0 && !slices.ContainsFunc(w.modules, func(m backend.ModuleDescriptor) bool { return !next[m.ID] }) {
+		delete(next, w.modules[0].ID)
 	}
 	w.hiddenModules = next
-	w.hiddenModulesVer++
 	w.ensureVisibleModuleSelection()
 }
 
@@ -83,52 +58,19 @@ func (w *Workbench) ensureVisibleModuleSelection() {
 	if !w.IsModuleVisible(w.activeModule) {
 		w.activeModule = vis[0].ID
 	}
-	if isProjectNavPage(w.navPage) && !w.IsModuleVisible("projects") {
-		w.navPage = w.defaultPageForModule(vis[0].ID)
-	} else if isJobNavPage(w.navPage) && !w.IsModuleVisible("job_applications") {
-		w.navPage = w.defaultPageForModule(vis[0].ID)
+	if (isProjectNavPage(w.navPage) && !w.IsModuleVisible("projects")) || (isJobNavPage(w.navPage) && !w.IsModuleVisible("job_applications")) {
+		w.navPage = w.defaultModulePage(vis[0].ID)
 	}
 }
 
-func (w *Workbench) defaultPageForModule(modID string) NavPage {
-	switch modID {
-	case "job_applications":
-		if isJobNavPage(w.lastJobPage) {
-			return w.lastJobPage
-		}
-		return NavJobAll
-	default:
-		if isProjectNavPage(w.lastProjectPage) && (w.lastProjectPage != NavProjectBoard || w.activeProjectID != "") {
-			return w.lastProjectPage
-		}
-		return NavAllProjects
-	}
-}
-
-// SetModuleVisible toggles visibility of a built-in module and persists the preference asynchronously.
-// Data in hidden modules stays intact in SQLite and backups. At least one module always remains visible.
 func (w *Workbench) SetModuleVisible(modID string, visible bool) {
-	if w.IsRestoring() || modID == "" {
-		return
-	}
-	registered := false
-	for _, m := range w.modules {
-		if m.ID == modID {
-			registered = true
-			break
-		}
-	}
-	if !registered {
+	if w.IsRestoring() || modID == "" || !slices.ContainsFunc(w.modules, func(m backend.ModuleDescriptor) bool { return m.ID == modID }) {
 		return
 	}
 	if w.hiddenModules == nil {
-		w.hiddenModules = make(map[string]bool)
+		w.hiddenModules = map[string]bool{}
 	}
-	currentlyVisible := !w.hiddenModules[modID]
-	if currentlyVisible == visible {
-		return
-	}
-	if !visible && len(w.VisibleModules()) <= 1 {
+	if (!w.hiddenModules[modID]) == visible || (!visible && len(w.VisibleModules()) <= 1) {
 		return
 	}
 	if visible {
@@ -136,22 +78,14 @@ func (w *Workbench) SetModuleVisible(modID string, visible bool) {
 	} else {
 		w.hiddenModules[modID] = true
 	}
-	w.hiddenModulesVer++
 	w.ensureVisibleModuleSelection()
-
-	desired := w.hiddenModulesList()
-	settings := w.app.Settings
-	w.saveSetting(modulesPreference, func() func() {
-		ctx := context.Background()
-		if err := settings.SetHiddenModules(ctx, desired); err != nil {
-			saved, loadErr := settings.HiddenModules(ctx)
-			return func() {
-				w.setSettingError(modulesPreference, err)
-				if loadErr == nil && !w.settingWritePending(modulesPreference) {
-					w.applyHiddenModules(saved)
-				}
-			}
+	ctx := context.Background()
+	if err := w.app.Settings.SetHiddenModules(ctx, w.hiddenModulesList()); err != nil {
+		w.setSettingError(modulesPreference, err)
+		if saved, lErr := w.app.Settings.HiddenModules(ctx); lErr == nil {
+			w.applyHiddenModules(saved)
 		}
-		return func() { w.setSettingError(modulesPreference, nil) }
-	})
+		return
+	}
+	w.setSettingError(modulesPreference, nil)
 }

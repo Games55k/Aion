@@ -22,8 +22,7 @@ const (
 	policyKey         = "backup.auto.policy"
 	maxStateBytes     = 2 << 20
 	maxLastErrorBytes = 4096
-	// MaxSafetyBackups is how many pre-restore safety archives are retained.
-	MaxSafetyBackups = 5
+	MaxSafetyBackups  = 5
 )
 
 type Policy struct {
@@ -38,10 +37,9 @@ type AutoStatus struct {
 	LastError   string    `json:"last_error"`
 }
 
-// ManagedBackup describes one locally tracked automatic or pre-restore safety backup archive.
 type ManagedBackup struct {
 	Path      string    `json:"path"`
-	Kind      string    `json:"kind"` // "auto" or "safety"
+	Kind      string    `json:"kind"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -50,6 +48,7 @@ type ownedBackup struct {
 	SHA256    string    `json:"sha256"`
 	CreatedAt time.Time `json:"created_at"`
 }
+
 type autoState struct {
 	Version int `json:"version"`
 	AutoStatus
@@ -61,6 +60,7 @@ func (s *Service) statePath() string { return filepath.Join(s.store.Root(), ".ba
 func (s *Service) defaultPolicy() Policy {
 	return Policy{Enabled: true, Interval: 24 * time.Hour, Keep: 7, Directory: filepath.Join(s.store.Root(), "backups")}
 }
+
 func (s *Service) normalizePolicy(p Policy) (Policy, error) {
 	if p.Interval < time.Minute || p.Interval > 365*24*time.Hour || p.Keep < 1 || p.Keep > 365 {
 		return p, invalid("interval must be 1m..365d and keep must be 1..365")
@@ -70,11 +70,9 @@ func (s *Service) normalizePolicy(p Policy) (Policy, error) {
 	}
 	var err error
 	p.Directory, err = s.store.ValidateBackupDir(p.Directory)
-	if err != nil {
-		return p, err
-	}
-	return p, nil
+	return p, err
 }
+
 func (s *Service) policyLocked(ctx context.Context, db *sql.DB) (Policy, error) {
 	var raw string
 	err := db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key=?", policyKey).Scan(&raw)
@@ -93,23 +91,23 @@ func (s *Service) policyLocked(ctx context.Context, db *sql.DB) (Policy, error) 
 	}
 	return s.normalizePolicy(p)
 }
+
 func (s *Service) GetPolicy(ctx context.Context) (Policy, error) {
 	var p Policy
 	err := s.store.Exclusive(ctx, func(db *sql.DB) error { var err error; p, err = s.policyLocked(ctx, db); return err })
 	return p, err
 }
+
 func (s *Service) SetPolicy(ctx context.Context, p Policy) error {
 	return s.store.Write(ctx, func(tx *sql.Tx) error {
-		normalized, err := s.normalizePolicy(p)
+		norm, err := s.normalizePolicy(p)
 		if err != nil {
 			return err
 		}
-		// Persist the default directory as "" so it keeps resolving against the
-		// current store root after the database is restored into another one.
-		if normalized.Directory == s.defaultPolicy().Directory {
-			normalized.Directory = ""
+		if norm.Directory == s.defaultPolicy().Directory {
+			norm.Directory = ""
 		}
-		b, err := json.Marshal(normalized)
+		b, err := json.Marshal(norm)
 		if err != nil {
 			return err
 		}
@@ -120,7 +118,7 @@ func (s *Service) SetPolicy(ctx context.Context, p Policy) error {
 
 func (s *Service) loadState() (autoState, error) {
 	st := autoState{Version: 1}
-	f, err := openRegular(s.statePath())
+	f, err := store.OpenRegular(s.statePath())
 	if errors.Is(err, os.ErrNotExist) {
 		return st, nil
 	}
@@ -150,6 +148,7 @@ func (s *Service) loadState() (autoState, error) {
 	}
 	return st, nil
 }
+
 func (s *Service) saveState(st autoState) error {
 	b, err := json.Marshal(st)
 	if err != nil {
@@ -161,55 +160,22 @@ func (s *Service) saveState(st autoState) error {
 	if _, err = regular(s.statePath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	f, err := os.CreateTemp(s.store.Root(), ".backup-state-*.tmp")
-	if err != nil {
-		return err
-	}
-	tempPath := f.Name()
-	closed := false
-	renamed := false
-	defer func() {
-		if !closed {
-			_ = f.Close()
-		}
-		if !renamed {
-			_ = os.Remove(tempPath)
-		}
-	}()
-	if _, err = f.Write(b); err != nil {
-		return err
-	}
-	if err = f.Sync(); err != nil {
-		return err
-	}
-	closed = true
-	if err = f.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(tempPath, s.statePath()); err != nil {
-		return err
-	}
-	renamed = true
-	return nil
+	return store.AtomicWriteFile(s.store.Root(), ".backup-state-*.tmp", s.statePath(), b)
 }
+
 func (s *Service) Status(ctx context.Context) (AutoStatus, error) {
 	if err := ctx.Err(); err != nil {
 		return AutoStatus{}, err
 	}
-	// State is published by atomic rename; readers need neither operation nor Store locks.
 	st, err := s.loadState()
 	return st.AutoStatus, err
 }
 
-// ListManagedBackups returns locally tracked automatic and pre-restore safety archives,
-// newest first, without acquiring Store or backup operation locks.
 func (s *Service) ListManagedBackups(ctx context.Context) ([]ManagedBackup, error) {
 	_, managed, err := s.StatusAndManagedBackups(ctx)
 	return managed, err
 }
 
-// StatusAndManagedBackups reads automatic backup status and locally tracked archives
-// in a single pass over the state file, without acquiring Store or backup operation locks.
 func (s *Service) StatusAndManagedBackups(ctx context.Context) (AutoStatus, []ManagedBackup, error) {
 	if err := ctx.Err(); err != nil {
 		return AutoStatus{}, nil, err
@@ -219,35 +185,26 @@ func (s *Service) StatusAndManagedBackups(ctx context.Context) (AutoStatus, []Ma
 		return AutoStatus{}, nil, err
 	}
 	out := make([]ManagedBackup, 0, len(st.Files)+len(st.Safety))
-	for _, f := range st.Files {
-		if strings.TrimSpace(f.Path) == "" {
-			continue
+	for kind, items := range map[string][]ownedBackup{"auto": st.Files, "safety": st.Safety} {
+		for _, f := range items {
+			if strings.TrimSpace(f.Path) != "" {
+				out = append(out, ManagedBackup{Path: f.Path, Kind: kind, CreatedAt: f.CreatedAt})
+			}
 		}
-		out = append(out, ManagedBackup{Path: f.Path, Kind: "auto", CreatedAt: f.CreatedAt})
-	}
-	for _, f := range st.Safety {
-		if strings.TrimSpace(f.Path) == "" {
-			continue
-		}
-		out = append(out, ManagedBackup{Path: f.Path, Kind: "safety", CreatedAt: f.CreatedAt})
 	}
 	slices.SortFunc(out, func(a, b ManagedBackup) int {
-		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
-			return c
-		}
-		return cmp.Compare(b.Path, a.Path)
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.Path, a.Path))
 	})
 	return st.AutoStatus, out, nil
 }
 
 func archiveHash(ctx context.Context, path string) (string, error) {
-	f, err := openRegular(path)
+	f, err := store.OpenRegular(path)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	buf := make([]byte, backupCopyBufSize)
-	_, h, err := copyHashBuf(ctx, io.Discard, f, MaxArchiveBytes, buf)
+	_, h, err := copyHashBuf(ctx, io.Discard, f, MaxArchiveBytes, make([]byte, backupCopyBufSize))
 	return h, err
 }
 
@@ -255,7 +212,7 @@ func truncateUTF8(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	var end int
+	end := 0
 	for i := range s {
 		if i > maxBytes {
 			break
@@ -265,13 +222,7 @@ func truncateUTF8(s string, maxBytes int) string {
 	return s[:end]
 }
 
-// rotate only touches paths recorded locally after successful creation; neither
-// filenames nor an archive's own manifest establish ownership. Hash mismatches
-// lose ownership and are preserved (a user may have replaced a file manually).
-// The current restore source is retained in addition to the newest keep entries.
 func (s *Service) rotate(ctx context.Context, files []ownedBackup, keep int, keepFile os.FileInfo) ([]ownedBackup, error) {
-	// Ownership is appended in creation order. Sorting by wall time could
-	// prune the archive we just made after the system clock moves backwards.
 	var protected []ownedBackup
 	for len(files) > keep {
 		if err := ctx.Err(); err != nil {
@@ -286,7 +237,6 @@ func (s *Service) rotate(ctx context.Context, files []ownedBackup, keep int, kee
 			}
 		}
 		h, err := archiveHash(ctx, old.Path)
-		// A missing file, or a replaced symlink/special file, is never removed.
 		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, model.ErrInvalid) {
 			return append(protected, files...), err
 		}
@@ -300,17 +250,12 @@ func (s *Service) rotate(ctx context.Context, files []ownedBackup, keep int, kee
 	return append(protected, files...), nil
 }
 
-// recordSafetyBackup takes ownership of a new pre-restore archive and prunes
-// the oldest owned ones beyond MaxSafetyBackups, never the archive being
-// restored. It is best effort: a bookkeeping failure only leaves extra archives
-// on disk and must not fail or undo the restore.
 func (s *Service) recordSafetyBackup(ctx context.Context, path, hash string, restoring os.FileInfo) {
 	st, err := s.loadState()
 	if err != nil {
 		return
 	}
 	st.Safety = append(st.Safety, ownedBackup{Path: path, SHA256: hash, CreatedAt: s.now().UTC()})
-	// Persist ownership BEFORE deleting anything.
 	if s.saveState(st) != nil {
 		return
 	}
@@ -318,8 +263,6 @@ func (s *Service) recordSafetyBackup(ctx context.Context, path, hash string, res
 	_ = s.saveState(st)
 }
 
-// RunDue is synchronous. The application owns the periodic goroutine and must
-// stop it before Store.Close. Last-success/error never come from restored SQL.
 func (s *Service) RunDue(ctx context.Context) (string, error) {
 	var created string
 	err := s.store.BackupOperation(ctx, func(op *store.BackupScope) error {
@@ -348,11 +291,8 @@ func (s *Service) RunDue(ctx context.Context) (string, error) {
 			return fail(err)
 		}
 		created = path
-		st.LastSuccess = now
-		st.LastError = ""
+		st.LastSuccess, st.LastError = now, ""
 		st.Files = append(st.Files, ownedBackup{Path: path, SHA256: h, CreatedAt: now})
-		// Persist success and ownership BEFORE deleting anything. If persistence
-		// fails all previous valid archives remain intact.
 		if err = s.saveState(st); err != nil {
 			return fmt.Errorf("save automatic backup status: %w", err)
 		}

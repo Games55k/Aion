@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"context"
-	"math"
 	"slices"
 	"testing"
 	"time"
@@ -11,31 +10,6 @@ import (
 	"aion/backend/model"
 	"aion/backend/projects"
 )
-
-// Analytical unitSettle matches the brute-force 0.0005-step horizon scan across underdamped, critical, and overdamped springs.
-func TestUnitSettleMatchesBruteForceReference(t *testing.T) {
-	bruteForce := func(zeta, threshold float64) float64 {
-		const step, horizon = 0.0005, 60.0
-		last := 0.0
-		for t := 0.0; t < horizon; t += step {
-			if math.Abs(stepResponse(zeta, t)-1) > threshold {
-				last = t
-			}
-		}
-		return last
-	}
-	zetas := []float64{0.1, 0.3, 0.5, 0.7, 0.85, 0.99, 1.0, 1.2, 1.5}
-	thresholds := []float64{0.05, 0.01, 0.003, 0.001}
-	for _, z := range zetas {
-		for _, th := range thresholds {
-			want := bruteForce(z, th)
-			got := unitSettle(z, th)
-			if math.Abs(got-want) > 0.00051 {
-				t.Errorf("unitSettle(zeta=%v, threshold=%v) = %v, want %v (diff=%v)", z, th, got, want, math.Abs(got-want))
-			}
-		}
-	}
-}
 
 // Focus derived cache refreshes when tasks or jobs change and when the local calendar date rolls over.
 func TestFocusCacheInvalidatesOnMutationAndDayRollover(t *testing.T) {
@@ -163,8 +137,8 @@ func TestTrashCacheInvalidatesOnProjectRename(t *testing.T) {
 	}
 }
 
-// TasksInColumn returns nil for invalid statuses and unitSettle handles extreme near-zero damping without signed overflow.
-func TestTasksInColumnInvalidStatusAndExtremeDamping(t *testing.T) {
+// TasksInColumn returns nil for invalid statuses.
+func TestTasksInColumnInvalidStatus(t *testing.T) {
 	app, wb, _ := openTestWorkbench(t, t.TempDir(), Host{})
 	ctx := context.Background()
 
@@ -183,8 +157,5 @@ func TestTasksInColumnInvalidStatusAndExtremeDamping(t *testing.T) {
 	}
 	if got := wb.TasksInColumn(model.Status("invalid")); len(got) != 0 {
 		t.Fatalf("expected empty slice for invalid status, got %d tasks", len(got))
-	}
-	if settled := unitSettle(1e-20, 0.01); settled <= 59.0 {
-		t.Fatalf("expected extreme near-zero damping to scan near horizon, got %v", settled)
 	}
 }

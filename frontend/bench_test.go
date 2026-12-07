@@ -204,25 +204,16 @@ func BenchmarkIconLookupHotPath(b *testing.B) {
 	}
 }
 
-// Benchmarks tagColorsFor color resolution on non-status named colors.
+// Benchmarks tagToneColor color resolution on non-status named colors.
 func BenchmarkTagColorsFor(b *testing.B) {
-	tk := lightPalette()
+	tk := &lightTokens
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		_ = tagColorsFor(tk, tagGray, tagFilled)
-		_ = tagColorsFor(tk, tagBlue, tagOutlined)
-		_ = tagColorsFor(tk, tagGreen, tagFilled)
-		_ = tagColorsFor(tk, tagCyan, tagFilled)
-	}
-}
-
-// Benchmarks unitSettle spring initialization cost.
-func BenchmarkUnitSettle(b *testing.B) {
-	b.ReportAllocs()
-	b.ResetTimer()
-	for b.Loop() {
-		_ = unitSettle(0.7, 0.003)
+		_, _ = tagToneColor(tk, tagGray)
+		_, _ = tagToneColor(tk, tagBlue)
+		_, _ = tagToneColor(tk, tagGreen)
+		_, _ = tagToneColor(tk, tagCyan)
 	}
 }
 
@@ -286,7 +277,7 @@ func BenchmarkDecodeAttachmentPreview800x600(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if _, err := decodeAttachmentPreview(bytes.NewReader(raw)); err != nil {
+		if _, err := decodeAttachmentPreviewBitmap(raw); err != nil {
 			b.Fatal(err)
 		}
 	}

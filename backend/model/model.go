@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -24,11 +25,7 @@ const (
 )
 
 func (s Status) Valid() bool { return s == Planned || s == InProgress || s == Done }
-
-// AllStatuses returns all Kanban task statuses in board column order.
-func AllStatuses() []Status {
-	return []Status{Planned, InProgress, Done}
-}
+func AllStatuses() []Status  { return []Status{Planned, InProgress, Done} }
 
 type Priority string
 
@@ -43,11 +40,7 @@ const (
 func (p Priority) Valid() bool {
 	return p == NoPriority || p == Low || p == Medium || p == High || p == Urgent
 }
-
-// AllPriorities returns all task priorities from lowest to highest.
-func AllPriorities() []Priority {
-	return []Priority{NoPriority, Low, Medium, High, Urgent}
-}
+func AllPriorities() []Priority { return []Priority{NoPriority, Low, Medium, High, Urgent} }
 
 type Project struct {
 	ID          string     `json:"id"`
@@ -59,11 +52,13 @@ type Project struct {
 	UpdatedAt   time.Time  `json:"updated_at"`
 	DeletedAt   *time.Time `json:"deleted_at,omitempty"`
 }
+
 type Subtask struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
 	Done  bool   `json:"done"`
 }
+
 type Task struct {
 	ID          string     `json:"id"`
 	ProjectID   string     `json:"project_id"`
@@ -80,6 +75,7 @@ type Task struct {
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
 	DeletedAt   *time.Time `json:"deleted_at,omitempty"`
 }
+
 type Attachment struct {
 	ID          string    `json:"id"`
 	TaskID      string    `json:"task_id"`
@@ -90,6 +86,7 @@ type Attachment struct {
 	SHA256      string    `json:"sha256"`
 	CreatedAt   time.Time `json:"created_at"`
 }
+
 type TrashItem struct {
 	ID        string    `json:"id"`
 	Kind      string    `json:"kind"`
@@ -105,4 +102,15 @@ func NewID() string {
 	}
 	return hex.EncodeToString(b[:])
 }
-func Timestamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+func Timestamp() string                            { return time.Now().UTC().Format(time.RFC3339Nano) }
+func ParseTimestamp(raw string) (time.Time, error) { return time.Parse(time.RFC3339Nano, raw) }
+func ContainsFold(s, lowerQuery string) bool       { return strings.Contains(strings.ToLower(s), lowerQuery) }
+
+func ValidCalendarDate(raw string) bool {
+	if len(raw) != 10 {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", raw)
+	return err == nil
+}

@@ -3,11 +3,17 @@ package projects
 import (
 	"context"
 	"database/sql"
-	"sort"
 	"strings"
 	"time"
 
 	"aion/backend/model"
+)
+
+const (
+	TrashProject = "project"
+	TrashTask    = "task"
+	TrashQuery   = `SELECT id,'project',name,'',deleted_at FROM projects WHERE deleted_at IS NOT NULL
+			UNION ALL SELECT id,'task',title,project_id,deleted_at FROM tasks WHERE deleted_at IS NOT NULL`
 )
 
 func (s *Service) CreateProject(ctx context.Context, in ProjectInput) (model.Project, error) {
@@ -29,133 +35,53 @@ func (s *Service) CreateProject(ctx context.Context, in ProjectInput) (model.Pro
 	return p, nil
 }
 
-// ListProjectsWithCounts loads all visible projects and their per-status live task counts
-// in a single consistent SQLite read snapshot.
 func (s *Service) ListProjectsWithCounts(ctx context.Context, filter ProjectFilter) ([]model.Project, map[string]map[model.Status]int, error) {
-	result := make([]model.Project, 0)
-	counts := make(map[string]map[model.Status]int)
+	var list []model.Project
+	var counts map[string]map[model.Status]int
 	err := s.store.Read(ctx, func(tx *sql.Tx) error {
-		query := `SELECT ` + projectColumns + ` FROM projects WHERE deleted_at IS NULL`
-		var args []any
-		if filter.Archived != nil {
-			query += ` AND archived=?`
-			args = append(args, *filter.Archived)
-		}
-		rows, err := tx.QueryContext(ctx, query, args...)
-		if err != nil {
+		var err error
+		if list, err = listProjectsTx(ctx, tx, filter); err != nil {
 			return err
 		}
-		for rows.Next() {
-			p, err := scanProject(rows)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			result = append(result, p)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		cRows, err := tx.QueryContext(ctx, `SELECT t.project_id,t.status,COUNT(*) FROM tasks t
-			JOIN projects p ON p.id=t.project_id
-			WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL GROUP BY t.project_id,t.status`)
-		if err != nil {
-			return err
-		}
-		defer cRows.Close()
-		for cRows.Next() {
-			var projectID string
-			var status model.Status
-			var n int
-			if err := cRows.Scan(&projectID, &status, &n); err != nil {
-				return err
-			}
-			if counts[projectID] == nil {
-				counts[projectID] = make(map[model.Status]int, 3)
-			}
-			counts[projectID][status] = n
-		}
-		return cRows.Err()
+		counts, err = countTasksTx(ctx, tx)
+		return err
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].CreatedAt.Equal(result[j].CreatedAt) {
-			return result[i].ID < result[j].ID
-		}
-		return result[i].CreatedAt.Before(result[j].CreatedAt)
-	})
-	return result, counts, nil
+	return list, counts, err
 }
 
 func (s *Service) ListProjects(ctx context.Context, filter ProjectFilter) ([]model.Project, error) {
-	result := make([]model.Project, 0)
+	var list []model.Project
 	err := s.store.Read(ctx, func(tx *sql.Tx) error {
-		query := `SELECT ` + projectColumns + ` FROM projects WHERE deleted_at IS NULL`
-		var args []any
-		if filter.Archived != nil {
-			query += ` AND archived=?`
-			args = append(args, *filter.Archived)
-		}
-		rows, err := tx.QueryContext(ctx, query, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			p, err := scanProject(rows)
-			if err != nil {
-				return err
-			}
-			result = append(result, p)
-		}
-		return rows.Err()
+		var err error
+		list, err = listProjectsTx(ctx, tx, filter)
+		return err
 	})
-	if err != nil {
-		return nil, err
-	}
-	// RFC3339Nano omits trailing fractional zeros, so SQL text ordering alone
-	// is not chronological for all timestamps within the same second.
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].CreatedAt.Equal(result[j].CreatedAt) {
-			return result[i].ID < result[j].ID
-		}
-		return result[i].CreatedAt.Before(result[j].CreatedAt)
-	})
-	return result, nil
+	return list, err
 }
 
 func (s *Service) UpdateProject(ctx context.Context, id string, in ProjectInput) (model.Project, error) {
 	return s.PatchProject(ctx, id, ProjectPatch{Name: &in.Name, Icon: &in.Icon, Description: &in.Description})
 }
 
-// PatchProject reads and merges editable fields under the same Store write lock.
+func liveProject(ctx context.Context, tx *sql.Tx, id string) (model.Project, error) {
+	p, err := projectByID(ctx, tx, id)
+	if err == nil && p.DeletedAt != nil {
+		err = model.ErrNotFound
+	}
+	return p, err
+}
+
 func (s *Service) PatchProject(ctx context.Context, id string, patch ProjectPatch) (model.Project, error) {
 	var p model.Project
 	err := s.store.Write(ctx, func(tx *sql.Tx) error {
 		var err error
-		p, err = projectByID(ctx, tx, id)
-		if err != nil {
+		if p, err = liveProject(ctx, tx, id); err != nil {
 			return err
 		}
-		if p.DeletedAt != nil {
-			return model.ErrNotFound
-		}
-		if patch.Name != nil {
-			p.Name = strings.TrimSpace(*patch.Name)
-		}
-		if patch.Icon != nil {
-			p.Icon = *patch.Icon
-		}
-		if patch.Description != nil {
-			p.Description = *patch.Description
-		}
-		if p.Name == "" {
+		applyPtr(&p.Name, patch.Name)
+		applyPtr(&p.Icon, patch.Icon)
+		applyPtr(&p.Description, patch.Description)
+		if p.Name = strings.TrimSpace(p.Name); p.Name == "" {
 			return invalid("project name is required")
 		}
 		p.UpdatedAt = s.nowUTC()
@@ -173,12 +99,8 @@ func (s *Service) ArchiveProject(ctx context.Context, id string, archived bool) 
 	var p model.Project
 	err := s.store.Write(ctx, func(tx *sql.Tx) error {
 		var err error
-		p, err = projectByID(ctx, tx, id)
-		if err != nil {
+		if p, err = liveProject(ctx, tx, id); err != nil {
 			return err
-		}
-		if p.DeletedAt != nil {
-			return model.ErrNotFound
 		}
 		p.Archived, p.UpdatedAt = archived, s.nowUTC()
 		_, err = tx.ExecContext(ctx, `UPDATE projects SET archived=?,updated_at=? WHERE id=?`, archived, p.UpdatedAt.Format(time.RFC3339Nano), id)
@@ -190,35 +112,80 @@ func (s *Service) ArchiveProject(ctx context.Context, id string, archived bool) 
 	return p, nil
 }
 
-// DeleteProject marks ONLY the project. Task deletion provenance and board
-// positions are unchanged, including tasks independently deleted beforehand.
 func (s *Service) DeleteProject(ctx context.Context, id string) error {
+	return s.setProjectDeleted(ctx, id, true)
+}
+func (s *Service) RestoreProject(ctx context.Context, id string) error {
+	return s.setProjectDeleted(ctx, id, false)
+}
+func (s *Service) setProjectDeleted(ctx context.Context, id string, del bool) error {
 	return s.store.Write(ctx, func(tx *sql.Tx) error {
 		p, err := projectByID(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if p.DeletedAt != nil {
+		if (p.DeletedAt != nil) == del {
 			return model.ErrConflict
 		}
 		now := s.nowUTC().Format(time.RFC3339Nano)
-		_, err = tx.ExecContext(ctx, `UPDATE projects SET deleted_at=?,updated_at=? WHERE id=?`, now, now, id)
+		if del {
+			_, err = tx.ExecContext(ctx, `UPDATE projects SET deleted_at=?,updated_at=? WHERE id=?`, now, now, id)
+		} else {
+			_, err = tx.ExecContext(ctx, `UPDATE projects SET deleted_at=NULL,updated_at=? WHERE id=?`, now, id)
+		}
 		return err
 	})
 }
 
-func (s *Service) restoreProject(ctx context.Context, tx *sql.Tx, id string) error {
-	p, err := projectByID(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	if p.DeletedAt == nil {
-		return model.ErrConflict
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE projects SET deleted_at=NULL,updated_at=? WHERE id=?`, s.nowUTC().Format(time.RFC3339Nano), id)
-	return err
+func (s *Service) ListTrash(ctx context.Context) ([]model.TrashItem, error) {
+	return s.store.ListTrash(ctx, TrashQuery)
+}
+func (s *Service) ClearTrash(ctx context.Context) error {
+	return s.store.Write(ctx, func(tx *sql.Tx) error { return ClearTrashTx(ctx, tx) })
 }
 
-func (s *Service) RestoreProject(ctx context.Context, id string) error {
-	return s.store.Write(ctx, func(tx *sql.Tx) error { return s.restoreProject(ctx, tx, id) })
+func (s *Service) RestoreTrash(ctx context.Context, kind, id string) error {
+	switch kind {
+	case TrashProject:
+		return s.RestoreProject(ctx, id)
+	case TrashTask:
+		return s.RestoreTask(ctx, id)
+	default:
+		return invalid("unknown trash kind %q", kind)
+	}
+}
+
+func (s *Service) PermanentlyDelete(ctx context.Context, kind, id string) error {
+	if kind != TrashProject && kind != TrashTask {
+		return invalid("unknown trash kind %q", kind)
+	}
+	return s.store.Write(ctx, func(tx *sql.Tx) error {
+		table := "tasks"
+		var deletedAt *time.Time
+		if kind == TrashProject {
+			table = "projects"
+			p, err := projectByID(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			deletedAt = p.DeletedAt
+		} else if t, err := taskByID(ctx, tx, id); err != nil {
+			return err
+		} else {
+			deletedAt = t.DeletedAt
+		}
+		if deletedAt == nil {
+			return model.ErrConflict
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE id=?`, id)
+		return err
+	})
+}
+
+func ClearTrashTx(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM projects WHERE deleted_at IS NOT NULL`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM tasks WHERE deleted_at IS NOT NULL`)
+	return err
 }

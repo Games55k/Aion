@@ -14,7 +14,6 @@ import (
 	"aion/backend/store"
 )
 
-// UpdateCheckPolicy controls background silent update checks.
 type UpdateCheckPolicy struct {
 	Enabled  bool          `json:"enabled"`
 	Interval time.Duration `json:"interval"`
@@ -26,16 +25,17 @@ const (
 	maxUpdateCheckInterval     = 365 * 24 * time.Hour
 )
 
-// DefaultUpdateCheckPolicy returns the default silent update check preference.
 func DefaultUpdateCheckPolicy() UpdateCheckPolicy {
-	return UpdateCheckPolicy{
-		Enabled:  true,
-		Interval: defaultUpdateCheckInterval,
-	}
+	return UpdateCheckPolicy{Enabled: true, Interval: defaultUpdateCheckInterval}
 }
 
-// Settings stores versionable module preferences. Keys are namespaced, e.g.
-// app.theme or projects.card_density. Backup policy is owned by backup.Service.
+func clampUpdateCheckPolicy(p UpdateCheckPolicy) UpdateCheckPolicy {
+	if p.Interval < minUpdateCheckInterval || p.Interval > maxUpdateCheckInterval {
+		p.Interval = defaultUpdateCheckInterval
+	}
+	return p
+}
+
 type Settings struct{ s *store.Store }
 
 func (s *Settings) Get(ctx context.Context, key string, out any) error {
@@ -57,6 +57,7 @@ func (s *Settings) Get(ctx context.Context, key string, out any) error {
 	}
 	return json.Unmarshal([]byte(value), out)
 }
+
 func (s *Settings) Set(ctx context.Context, key string, value any) error {
 	if !validKey(key) {
 		return model.ErrInvalid
@@ -73,37 +74,36 @@ func (s *Settings) Set(ctx context.Context, key string, value any) error {
 		return err
 	})
 }
-func (s *Settings) Theme(ctx context.Context) (string, error) {
-	var value string
-	err := s.Get(ctx, "app.theme", &value)
-	if errors.Is(err, model.ErrNotFound) {
-		return "system", nil
+
+func getOrDefault[T any](s *Settings, ctx context.Context, key string, def T) (T, error) {
+	var v T
+	if err := s.Get(ctx, key, &v); errors.Is(err, model.ErrNotFound) {
+		return def, nil
+	} else if err != nil {
+		return v, err
 	}
-	if err != nil {
-		return "", err
-	}
-	return value, nil
+	return v, nil
 }
+
+func (s *Settings) Theme(ctx context.Context) (string, error) {
+	return getOrDefault(s, ctx, "app.theme", "system")
+}
+
 func (s *Settings) SetTheme(ctx context.Context, theme string) error {
 	if theme != "light" && theme != "dark" && theme != "system" {
 		return model.ErrInvalid
 	}
 	return s.Set(ctx, "app.theme", theme)
 }
+
 func (s *Settings) UpdateCheckPolicy(ctx context.Context) (UpdateCheckPolicy, error) {
-	var pol UpdateCheckPolicy
-	err := s.Get(ctx, "app.update_check", &pol)
-	if errors.Is(err, model.ErrNotFound) {
-		return DefaultUpdateCheckPolicy(), nil
-	}
+	pol, err := getOrDefault(s, ctx, "app.update_check", DefaultUpdateCheckPolicy())
 	if err != nil {
 		return UpdateCheckPolicy{}, err
 	}
-	if pol.Interval < minUpdateCheckInterval || pol.Interval > maxUpdateCheckInterval {
-		pol.Interval = defaultUpdateCheckInterval
-	}
-	return pol, nil
+	return clampUpdateCheckPolicy(pol), nil
 }
+
 func (s *Settings) SetUpdateCheckPolicy(ctx context.Context, pol UpdateCheckPolicy) error {
 	if pol.Interval < minUpdateCheckInterval || pol.Interval > maxUpdateCheckInterval {
 		return fmt.Errorf("%w: update check interval must be between 1m and 365d", model.ErrInvalid)
@@ -111,7 +111,6 @@ func (s *Settings) SetUpdateCheckPolicy(ctx context.Context, pol UpdateCheckPoli
 	return s.Set(ctx, "app.update_check", pol)
 }
 
-// WorkbenchSettings bundles the core workbench preferences read together in one transaction.
 type WorkbenchSettings struct {
 	Theme             string
 	ThemeErr          error
@@ -121,86 +120,53 @@ type WorkbenchSettings struct {
 	HiddenModulesErr  error
 }
 
-// LoadWorkbenchSettings reads theme, update-check policy, and hidden modules in a single SQLite read snapshot.
 func (s *Settings) LoadWorkbenchSettings(ctx context.Context) WorkbenchSettings {
-	res := WorkbenchSettings{
-		Theme:             "system",
-		UpdateCheckPolicy: DefaultUpdateCheckPolicy(),
-		HiddenModules:     []string{},
-	}
+	res := WorkbenchSettings{Theme: "system", UpdateCheckPolicy: DefaultUpdateCheckPolicy(), HiddenModules: []string{}}
 	raw := make(map[string]string, 3)
 	err := s.s.Read(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, "SELECT key, value FROM settings WHERE key IN ('app.theme', 'app.update_check', 'app.hidden_modules')")
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
+		_, err := store.QueryRows(ctx, tx, "SELECT key, value FROM settings WHERE key IN ('app.theme', 'app.update_check', 'app.hidden_modules')", func(rows *sql.Rows) (struct{}, error) {
 			var k, v string
-			if err := rows.Scan(&k, &v); err != nil {
-				return err
-			}
+			err := rows.Scan(&k, &v)
 			raw[k] = v
-		}
-		return rows.Err()
+			return struct{}{}, err
+		})
+		return err
 	})
 	if err != nil {
-		res.ThemeErr = err
-		res.UpdateCheckErr = err
-		res.HiddenModulesErr = err
+		res.ThemeErr, res.UpdateCheckErr, res.HiddenModulesErr = err, err, err
 		return res
 	}
 	if v, ok := raw["app.theme"]; ok {
-		var th string
-		if err := json.Unmarshal([]byte(v), &th); err != nil {
-			res.Theme = ""
-			res.ThemeErr = err
-		} else {
-			res.Theme = th
-		}
+		res.Theme = ""
+		res.ThemeErr = json.Unmarshal([]byte(v), &res.Theme)
 	}
 	if v, ok := raw["app.update_check"]; ok {
 		var pol UpdateCheckPolicy
-		if err := json.Unmarshal([]byte(v), &pol); err != nil {
+		res.UpdateCheckErr = json.Unmarshal([]byte(v), &pol)
+		res.UpdateCheckPolicy = clampUpdateCheckPolicy(pol)
+		if res.UpdateCheckErr != nil {
 			res.UpdateCheckPolicy = UpdateCheckPolicy{}
-			res.UpdateCheckErr = err
-		} else {
-			if pol.Interval < minUpdateCheckInterval || pol.Interval > maxUpdateCheckInterval {
-				pol.Interval = defaultUpdateCheckInterval
-			}
-			res.UpdateCheckPolicy = pol
 		}
 	}
 	if v, ok := raw["app.hidden_modules"]; ok {
 		var hidden []string
-		if err := json.Unmarshal([]byte(v), &hidden); err != nil {
-			res.HiddenModules = nil
-			res.HiddenModulesErr = err
-		} else if norm, err := normalizeModuleIDs(hidden); err != nil {
-			res.HiddenModules = nil
-			res.HiddenModulesErr = err
-		} else {
-			res.HiddenModules = norm
+		err := json.Unmarshal([]byte(v), &hidden)
+		if err == nil {
+			hidden, err = normalizeModuleIDs(hidden)
 		}
+		res.HiddenModules, res.HiddenModulesErr = hidden, err
 	}
 	return res
 }
 
-// HiddenModules returns the sorted, deduplicated IDs of modules hidden in the workbench UI.
-// Hiding a module never deletes its data; newly added built-in modules are visible by default.
 func (s *Settings) HiddenModules(ctx context.Context) ([]string, error) {
-	var raw []string
-	err := s.Get(ctx, "app.hidden_modules", &raw)
-	if errors.Is(err, model.ErrNotFound) {
-		return []string{}, nil
-	}
+	raw, err := getOrDefault(s, ctx, "app.hidden_modules", []string{})
 	if err != nil {
 		return nil, err
 	}
 	return normalizeModuleIDs(raw)
 }
 
-// SetHiddenModules persists the list of hidden module IDs.
 func (s *Settings) SetHiddenModules(ctx context.Context, ids []string) error {
 	norm, err := normalizeModuleIDs(ids)
 	if err != nil {
@@ -225,6 +191,7 @@ func normalizeModuleIDs(ids []string) ([]string, error) {
 	slices.Sort(out)
 	return out, nil
 }
+
 func validKey(key string) bool {
 	if len(key) == 0 || len(key) > 128 || !strings.Contains(key, ".") {
 		return false
