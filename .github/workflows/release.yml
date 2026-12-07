@@ -336,3 +336,12 @@ jobs:
               exit 1
             fi
           done
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          release_info="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,url)"
+          printf '%s\n' "$release_info"
+          test "$(printf '%s' "$release_info" | jq -r '.isDraft')" = "false"
