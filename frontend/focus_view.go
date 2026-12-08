@@ -31,7 +31,6 @@ type focusDerivedCache struct {
 	summary                                    focusTaskSummary
 	unfinishedTasks, doneList, inProgressTasks []model.Task
 	activeJobs                                 []model.JobApplication
-	projectBadge                               int
 }
 
 func (w *Workbench) ensureFocusDerived() *focusDerivedCache {
@@ -39,7 +38,6 @@ func (w *Workbench) ensureFocusDerived() *focusDerivedCache {
 	today, soonCutoff := nowLocal.Format("2006-01-02"), nowLocal.AddDate(0, 0, 7).Format("2006-01-02")
 	var out focusTaskSummary
 	var unfinished, done, inProgList []model.Task
-	badge := 0
 	for _, t := range w.focusTasks {
 		if t.Status == model.Done {
 			done = append(done, t)
@@ -49,13 +47,11 @@ func (w *Workbench) ensureFocusDerived() *focusDerivedCache {
 		overdue, soon, inProg := t.DueDate != "" && t.DueDate < today, t.DueDate != "" && t.DueDate >= today && t.DueDate <= soonCutoff, t.Status == model.InProgress
 		if overdue {
 			out.OverdueCount++
-			badge++
 		} else if soon {
 			out.DueSoonCount++
 		}
 		if inProg {
 			out.InProgressCnt++
-			badge++
 		}
 		if overdue || soon || inProg || t.Priority == model.Urgent || t.Priority == model.High {
 			out.Items = append(out.Items, t)
@@ -83,7 +79,7 @@ func (w *Workbench) ensureFocusDerived() *focusDerivedCache {
 	activeJobs = activeJobs[:min(len(activeJobs), 10)]
 	return &focusDerivedCache{
 		todayStr: today, soonCutoff: soonCutoff, summary: out,
-		unfinishedTasks: unfinished, doneList: done, inProgressTasks: inProgList, activeJobs: activeJobs, projectBadge: badge,
+		unfinishedTasks: unfinished, doneList: done, inProgressTasks: inProgList, activeJobs: activeJobs,
 	}
 }
 
@@ -93,14 +89,10 @@ func (w *Workbench) focusActiveJobs() []model.JobApplication {
 }
 
 func (w *Workbench) focusBadgeCount() int {
-	total := 0
-	if w.IsModuleVisible("projects") {
-		total += w.ensureFocusDerived().projectBadge
+	if !w.IsModuleVisible("projects") {
+		return 0
 	}
-	if w.IsModuleVisible("job_applications") {
-		total += w.jobStats.Active
-	}
-	return total
+	return len(w.ensureFocusDerived().summary.Items)
 }
 
 func (w *Workbench) OpenFocusTask(task model.Task) {

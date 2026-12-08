@@ -221,3 +221,68 @@ func TestFocusSyncStatusFilterConsistencyAndClosedJobRouting(t *testing.T) {
 		t.Fatalf("expected closed job to route to NavJobClosed with detail open, got page=%q id=%q open=%v", wb.navPage, wb.selectedJobID, wb.jobDetailOpen)
 	}
 }
+
+// Regression: top-nav 今天 badge must match 待推进 tasks only, excluding active job applications and avoiding double-counting overdue in-progress tasks.
+func TestFocusBadgeCountMatchesActionableTasksOnly(t *testing.T) {
+	ctx := context.Background()
+	fixedNow := func() time.Time { return time.Date(2026, 11, 26, 9, 0, 0, 0, time.Local) }
+	app, wb, _ := openTestWorkbench(t, t.TempDir(), Host{Now: fixedNow})
+
+	proj, err := app.Projects.CreateProject(ctx, projects.ProjectInput{Name: "Core"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Active job + ordinary undated planned task + done task should not add to 今天 badge.
+	if _, err := app.JobApplications.Create(ctx, jobapplications.CreateInput{
+		CompanyName:  "ActiveCo",
+		PositionName: "Engineer",
+		AppliedDate:  "2026-11-25",
+		Stage:        model.JobStageApplied,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Projects.CreateTask(ctx, proj.ID, projects.TaskInput{
+		Title:    "Ordinary planned",
+		Status:   model.Planned,
+		Priority: model.Low,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Projects.CreateTask(ctx, proj.ID, projects.TaskInput{
+		Title:    "Finished urgent",
+		Status:   model.Done,
+		Priority: model.Urgent,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wb.ReloadAll()
+	if wb.jobStats.Active != 1 {
+		t.Fatalf("expected 1 active job, got %d", wb.jobStats.Active)
+	}
+	if got := wb.focusBadgeCount(); got != 0 {
+		t.Fatalf("expected focus badge 0 with no actionable tasks, got %d", got)
+	}
+
+	// Overdue + in-progress task counts once; due-soon and high-priority planned tasks each count once.
+	for _, in := range []projects.TaskInput{
+		{Title: "Overdue and active", Status: model.InProgress, Priority: model.Medium, DueDate: "2026-11-24"},
+		{Title: "Due soon", Status: model.Planned, Priority: model.Low, DueDate: "2026-11-28"},
+		{Title: "High priority", Status: model.Planned, Priority: model.High},
+	} {
+		if _, err := app.Projects.CreateTask(ctx, proj.ID, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	wb.ReloadAll()
+	if got := wb.focusBadgeCount(); got != 3 {
+		t.Fatalf("expected focus badge 3 (matching 待推进 items), got %d", got)
+	}
+
+	// Hiding projects module clears the focus task badge even when active jobs remain visible.
+	wb.SetModuleVisible("projects", false)
+	if got := wb.focusBadgeCount(); got != 0 {
+		t.Fatalf("expected focus badge 0 when projects module is hidden, got %d", got)
+	}
+}
