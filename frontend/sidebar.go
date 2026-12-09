@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"strconv"
-	"time"
 
 	"aion/backend/model"
 
@@ -109,80 +108,10 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 			onClick(btn, tab.onTap)
 		}
 		if sel.W > 0 {
-			w.renderNavIndicator(c, tk, sel, pressed)
+			uiGlassSelection(c, sel, pressed)
 		}
 	})
-	capsule.Padding(4).Radius(40).Material(glassBar()).Shrink(0)
-	if !tk.Dark {
-		// Glass over the white layout is nearly white: a soft shadow lifts it.
-		capsule.Shadow(0, 2, 12, 0, ui.RGBA(0, 0, 0, 0.08))
-	}
-}
-
-// Springs of the nav selection's edges: the leading edge goes quickly,
-// the trailing one follows late and overshoots, so that the selection
-// stretches as it travels and wobbles as it lands, as a drop of liquid.
-var (
-	navLeadSpring  = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0.12}}
-	navTrailSpring = ui.Animation{Spring: ui.SpringOptions{Duration: 480 * time.Millisecond, Bounce: 0.3}}
-	// The lens rises at once and sinks back with a jelly bounce.
-	navLiftUp   = ui.Animation{Spring: ui.SpringOptions{Duration: 180 * time.Millisecond}}
-	navLiftDown = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond, Bounce: 0.35}}
-)
-
-// renderNavIndicator draws the top nav's selection over sel, the active
-// tab's box in the capsule. At rest it is a translucent pill under the
-// labels. Pressed, or travelling to another tab, it lifts into a lens of
-// clear Liquid Glass, enlarged; travelling, it passes over the labels,
-// bending them, and its edges spring apart so that it stretches along its
-// way and flattens as it does; then it lands under the labels with a
-// wobble and sinks back into the pill. With Reduce Motion the selection
-// jumps.
-func (w *Workbench) renderNavIndicator(c *ui.Context, tk *uiTokens, sel ui.Rect, pressed bool) {
-	ind := ui.Box(c.Key("top-nav-indicator")).Absolute().PassThrough()
-	if sel.X != w.navIndicatorX {
-		// The edge the selection moves towards leads.
-		if w.navIndicatorX != 0 {
-			w.navIndicatorRight = sel.X > w.navIndicatorX
-		}
-		w.navIndicatorX = sel.X
-		w.navIndicatorLanded = false
-	}
-	right := w.navIndicatorRight
-	l := ind.AnimateTo("l", sel.X, pick(right, navTrailSpring, navLeadSpring))
-	r := ind.AnimateTo("r", sel.X+sel.W, pick(right, navLeadSpring, navTrailSpring))
-	if r-l < 8 {
-		l, r = (l+r)/2-4, (l+r)/2+4
-	}
-	// Once it first reaches the tab it has landed, though its wobble may
-	// carry it past again, until it leaves for another.
-	if abs32(l-sel.X) <= 1.5 && abs32(r-sel.X-sel.W) <= 1.5 {
-		w.navIndicatorLanded = true
-	}
-	traveling := !w.navIndicatorLanded
-	lifted := traveling || pressed
-	lift := ind.AnimateTo("lift", pick(lifted, float32(1), 0), pick(lifted, navLiftUp, navLiftDown))
-	// Stretched, the drop flattens, keeping about its volume.
-	stretch := min(max((r-l)/sel.W-1, 0), 1)
-	sx := 1 + 0.08*lift
-	sy := (1 + 0.24*lift) * (1 - 0.22*stretch)
-	shown := min(max(lift*3, 0), 1)
-
-	// Travelling, the lens passes over the labels, bending them; landed, it
-	// wobbles and sinks under them, which stay sharp.
-	ind.Left(l).Width(r - l).Top(sel.Y).Height(sel.H).ZIndex(pick(traveling && shown > 0.05, 2, -1))
-	ind.Children(func() {
-		ui.Box(c).Absolute().Fill().Radius(40).TransformOrigin(0.5, 0.5).Scale(1, max(sy, 0.6)/(1+0.24*lift)).
-			Background(tk.GlassSelection()).Opacity(1 - shown)
-		if shown > 0.01 {
-			lens := ui.Box(c).Absolute().Fill().Radius(40).TransformOrigin(0.5, 0.5).Scale(sx, max(sy, 0.6)).
-				Opacity(shown).Material(glassLens())
-			if !tk.Dark {
-				// Clear glass over the white capsule: a shadow shows the lens lifted.
-				lens.Shadow(0, 3, 12, 0, ui.RGBA(0, 0, 0, 0.14*shown))
-			}
-		}
-	})
+	liftGlass(capsule.Padding(4).Radius(40).Material(glassBar()).Shrink(0), tk)
 }
 
 func abs32(v float32) float32 { return pick(v < 0, -v, v) }

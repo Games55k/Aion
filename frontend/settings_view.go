@@ -23,7 +23,7 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 				uiRowBetween(c.Key("settings-card-theme"), 16, func() {
 					uiH2(c, tk, "外观")
 					onChange(&w.themeSegmentIdx, func() {
-						ui.Segmented(c.Key("theme-segmented"), &w.themeSegmentIdx, "跟随系统", "浅色", "深色").Label("主题模式切换")
+						uiGlassSegmented(c.Key("theme-segmented"), &w.themeSegmentIdx, "跟随系统", "浅色", "深色").Label("主题模式切换")
 					}, func() {
 						w.ApplyThemeSetting([3]string{ThemeSystem, ThemeLight, ThemeDark}[min(max(w.themeSegmentIdx, 0), 2)])
 					})

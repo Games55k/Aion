@@ -1,6 +1,10 @@
 package frontend
 
-import "github.com/egoist/mygo/ui"
+import (
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
 
 type buttonVariant int
 
@@ -83,7 +87,7 @@ func styleActionIcon(c *ui.Context, b ui.Element, svg *ui.SVG, p actionIconProps
 // iOS 26's: at rest a white knob on the track, tinted with the accent
 // while on. Pressed, or travelling, the knob lifts into an enlarged lens
 // of clear glass, past the track, bending what is under it; its edges
-// spring apart as the nav selection's do, so that it stretches on its way
+// spring apart as a liquid selection's do (uiGlassSelection), so that it stretches on its way
 // and wobbles as it lands, then sinks back into the white knob. c must
 // carry the switch's key. With Reduce Motion the knob jumps.
 func uiGlassSwitch(c *ui.Context, on *bool) ui.Element {
@@ -93,15 +97,15 @@ func uiGlassSwitch(c *ui.Context, on *bool) ui.Element {
 	sw := ui.SwitchBase(c, on).Size(w, h).Radius(h / 2).Shrink(0)
 	target := pick(*on, w-in-kw, in)
 	// The edge the knob moves towards leads.
-	l := sw.AnimateTo("l", target, pick(*on, navTrailSpring, navLeadSpring))
-	r := sw.AnimateTo("r", target+kw, pick(*on, navLeadSpring, navTrailSpring))
+	l := sw.AnimateTo("l", target, pick(*on, liquidTrailSpring, liquidLeadSpring))
+	r := sw.AnimateTo("r", target+kw, pick(*on, liquidLeadSpring, liquidTrailSpring))
 	pos := min(max((l-in)/(w-2*in-kw), 0), 1)
 	off := tk.FillBorder().Mix(tk.Text, 0.15)
 	sw.Background(off.Mix(tk.Primary, pos))
 
 	traveling := abs32(l-target) > 0.5 || abs32(r-target-kw) > 0.5
 	lifted := traveling || sw.Pressed()
-	lift := sw.AnimateTo("lift", pick(lifted, float32(1), 0), pick(lifted, navLiftUp, navLiftDown))
+	lift := sw.AnimateTo("lift", pick(lifted, float32(1), 0), pick(lifted, liquidLiftUp, liquidLiftDown))
 	stretch := min(max((r-l)/kw-1, 0), 1)
 	sx := 1 + 0.4*lift
 	sy := (1 + 0.5*lift) * (1 - 0.25*stretch)
@@ -122,4 +126,123 @@ func uiGlassSwitch(c *ui.Context, on *bool) ui.Element {
 		})
 	})
 	return sw
+}
+
+// Springs of a liquid selection's edges: the leading edge goes quickly,
+// the trailing one follows late and overshoots, so that the selection
+// stretches as it travels and wobbles as it lands, as a drop of liquid.
+var (
+	liquidLeadSpring  = ui.Animation{Spring: ui.SpringOptions{Duration: 300 * time.Millisecond, Bounce: 0.12}}
+	liquidTrailSpring = ui.Animation{Spring: ui.SpringOptions{Duration: 480 * time.Millisecond, Bounce: 0.3}}
+	// The lens rises at once and sinks back with a jelly bounce.
+	liquidLiftUp   = ui.Animation{Spring: ui.SpringOptions{Duration: 180 * time.Millisecond}}
+	liquidLiftDown = ui.Animation{Spring: ui.SpringOptions{Duration: 380 * time.Millisecond, Bounce: 0.35}}
+)
+
+// liquidSelection is where a liquid selection is going.
+type liquidSelection struct {
+	x      float32 // the x of the item it goes to
+	right  bool    // whether it last moved right
+	landed bool    // whether it has reached that item since it left
+}
+
+// uiGlassSelection draws the selection of a row of items on glass, as
+// the top nav's and a segmented control's, over sel, the selected item's
+// last frame's box in the row's padding box; the row builds it among its
+// items. At rest it is a translucent pill under the labels. Pressed, or
+// travelling to another item, it lifts into a lens of clear Liquid Glass,
+// enlarged; travelling, it passes over the labels, bending them, and its
+// edges spring apart so that it stretches along its way and flattens as
+// it does; then it lands under the labels with a wobble and sinks back
+// into the pill. With Reduce Motion the selection jumps.
+func uiGlassSelection(c *ui.Context, sel ui.Rect, pressed bool) {
+	tk := tokensOf(c)
+	ind := ui.Box(c.Key("liquid-selection")).Absolute().PassThrough()
+	st := ui.Local(ind, "liquid", func() liquidSelection { return liquidSelection{} })
+	if sel.X != st.x {
+		// The edge the selection moves towards leads.
+		if st.x != 0 {
+			st.right = sel.X > st.x
+		}
+		st.x, st.landed = sel.X, false
+	}
+	l := ind.AnimateTo("l", sel.X, pick(st.right, liquidTrailSpring, liquidLeadSpring))
+	r := ind.AnimateTo("r", sel.X+sel.W, pick(st.right, liquidLeadSpring, liquidTrailSpring))
+	if r-l < 8 {
+		l, r = (l+r)/2-4, (l+r)/2+4
+	}
+	// Once it first reaches the item it has landed, though its wobble may
+	// carry it past again, until it leaves for another.
+	if abs32(l-sel.X) <= 1.5 && abs32(r-sel.X-sel.W) <= 1.5 {
+		st.landed = true
+	}
+	traveling := !st.landed
+	lifted := traveling || pressed
+	lift := ind.AnimateTo("lift", pick(lifted, float32(1), 0), pick(lifted, liquidLiftUp, liquidLiftDown))
+	// Stretched, the drop flattens, keeping about its volume.
+	stretch := min(max((r-l)/sel.W-1, 0), 1)
+	sx := 1 + 0.08*lift
+	sy := (1 + 0.24*lift) * (1 - 0.22*stretch)
+	shown := min(max(lift*3, 0), 1)
+
+	// Travelling, the lens passes over the labels, bending them; landed, it
+	// wobbles and sinks under them, which stay sharp.
+	ind.Left(l).Width(r - l).Top(sel.Y).Height(sel.H).ZIndex(pick(traveling && shown > 0.05, 2, -1))
+	ind.Children(func() {
+		ui.Box(c).Absolute().Fill().Radius(40).TransformOrigin(0.5, 0.5).Scale(1, max(sy, 0.6)/(1+0.24*lift)).
+			Background(tk.GlassSelection()).Opacity(1 - shown)
+		if shown > 0.01 {
+			lens := ui.Box(c).Absolute().Fill().Radius(40).TransformOrigin(0.5, 0.5).Scale(sx, max(sy, 0.6)).
+				Opacity(shown).Material(glassLens())
+			if !tk.Dark {
+				// Clear glass over a white capsule: a shadow shows the lens lifted.
+				lens.Shadow(0, 3, 12, 0, ui.RGBA(0, 0, 0, 0.14*shown))
+			}
+		}
+	})
+}
+
+// liftGlass lifts a capsule of glass off the white light layout, over
+// which the glass is nearly white, with a soft shadow.
+func liftGlass(e ui.Element, tk *uiTokens) ui.Element {
+	if !tk.Dark {
+		e.Shadow(0, 2, 12, 0, ui.RGBA(0, 0, 0, 0.08))
+	}
+	return e
+}
+
+// uiGlassSegmented is a segmented control choosing *selected among
+// labels, on a capsule of glass whose selection is liquid
+// (uiGlassSelection). c must carry its key; it returns the track.
+func uiGlassSegmented(c *ui.Context, selected *int, labels ...string) ui.Element {
+	tk := tokensOf(c)
+	seg := ui.SegmentedBase(c, selected, len(labels))
+	track := seg.Track
+	base := track.LayoutBounds()
+	var sel ui.Rect
+	pressed := false
+	track.Gap(2).Padding(3).Radius(40).AlignItems(ui.Center).Material(glassBar()).Shrink(0).Children(func() {
+		for i, label := range labels {
+			s := seg.Segment(i).Height(28).PaddingX(14).Radius(40).Center().Cursor(ui.CursorPointer)
+			active := i == *selected
+			pressed = pressed || s.Pressed()
+			if active {
+				if b := s.LayoutBounds(); b.W > 0 && base.W > 0 {
+					sel = ui.Rect{X: b.X - base.X, Y: b.Y - base.Y, W: b.W, H: b.H}
+				} else {
+					// Laid out for the first time: the pill stays on the segment.
+					s.Background(tk.GlassSelection())
+					c.Invalidate()
+				}
+			}
+			fg := pick(active || s.Hovered(), tk.Text, tk.TextSecondary)
+			s.TextColor(fg).Children(func() {
+				ui.Text(c, label).FontSize(14).FontWeight(500).SingleLine()
+			})
+		}
+		if sel.W > 0 {
+			uiGlassSelection(c, sel, pressed)
+		}
+	})
+	return liftGlass(track, tk)
 }
