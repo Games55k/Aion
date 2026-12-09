@@ -15,7 +15,7 @@ var (
 )
 
 func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
-	ui.Scroll(c).Fill().Background(tk.BgLayout).Children(func() {
+	ui.Scroll(c).Fill().Background(tk.BgLayout).PaddingTop(w.contentTopInset).ScrollbarInsets(w.contentTopInset, 0, 0, 0).Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Padding(28, 48, 56, 48).Gap(32).WidthPercent(100).MaxWidth(960).Children(func() {
 				uiBusyBanner(c, tk, "settings-busy-banner", w, 14)

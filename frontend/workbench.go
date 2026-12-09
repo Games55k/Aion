@@ -51,6 +51,17 @@ const (
 func isProjectNavPage(p NavPage) bool {
 	return p == NavAllProjects || p == NavProjectBoard || p == NavArchivedProjects
 }
+
+// scrollsUnderTopbar reports whether page p is one scroll that runs under
+// the floating topbar.
+func scrollsUnderTopbar(p NavPage) bool {
+	switch p {
+	case NavFocus, NavAllProjects, NavArchivedProjects, NavTrash, NavSettings:
+		return true
+	}
+	return false
+}
+
 func isJobNavPage(p NavPage) bool {
 	return p == NavJobAll || p == NavJobActive || p == NavJobOffer || p == NavJobClosed
 }
@@ -222,6 +233,7 @@ type Workbench struct {
 	modules                                           []backend.ModuleDescriptor
 	hiddenModules                                     map[string]bool
 	navPage, lastProjectPage, lastJobPage             NavPage
+	contentTopInset                                   float32 // space the floating topbar covers at the top of the page's scroll
 	focusTasks                                        []model.Task
 	projectsRestoreFocusID                            string
 	taskDetailFocusTitle, jobDetailFocusFirst         bool
@@ -415,6 +427,15 @@ func (w *Workbench) setSettingError(key string, err error) {
 
 func operationError(err error) string {
 	return pick(err == nil || errors.Is(err, context.Canceled), "", fmt.Sprint(err))
+}
+
+func (w *Workbench) hasSettingErrors() bool {
+	for _, msg := range w.settingErrors {
+		if msg != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *Workbench) renderSettingErrors(c *ui.Context) {
@@ -1774,28 +1795,38 @@ func (w *Workbench) View(c *ui.Context) {
 	onNav(ui.Key1, func() { w.NavigateTo(NavFocus) })
 	onNav(ui.Key2, func() { w.SwitchModule("projects") })
 	onNav(ui.Key3, func() { w.SwitchModule("job_applications") })
-	ui.Column(c).Fill().Background(tk.BgLayout).TextColor(tk.Text).FontSize(tk.FontSize).Children(func() {
-		w.renderTopbar(c, tk)
-		w.renderSettingErrors(c)
-		ui.Column(c.Key("workspace-tab-" + topNavGroupKey(w.navPage))).Grow(1).Basis(0).MinWidth(0).MinHeight(0).
-			AlignSelf(ui.Stretch).Background(tk.BgLayout).Children(func() {
-			switch w.navPage {
-			case NavFocus:
-				w.renderFocusView(c, tk)
-			case NavArchivedProjects:
-				w.renderProjectsView(c, tk, true)
-			case NavProjectBoard:
-				w.renderBoardView(c, tk)
-			case NavJobAll, NavJobActive, NavJobOffer, NavJobClosed:
-				w.renderJobApplicationsView(c, tk)
-			case NavTrash:
-				w.renderTrashView(c, tk)
-			case NavSettings:
-				w.renderSettingsView(c, tk)
-			default:
-				w.renderProjectsView(c, tk, false)
-			}
+	// The topbar floats over the page: pages that scroll as a whole scroll
+	// under its glass, the others start below it.
+	topHeight := topbarHeight(c)
+	underBar := scrollsUnderTopbar(w.navPage) && !w.hasSettingErrors()
+	w.contentTopInset = pick(underBar, topHeight, 0)
+	ui.Box(c).Fill().Background(tk.BgLayout).TextColor(tk.Text).FontSize(tk.FontSize).Children(func() {
+		ui.Column(c).Fill().PaddingTop(pick(underBar, 0, topHeight)).Children(func() {
+			w.renderSettingErrors(c)
+			ui.Column(c.Key("workspace-tab-" + topNavGroupKey(w.navPage))).Grow(1).Basis(0).MinWidth(0).MinHeight(0).
+				AlignSelf(ui.Stretch).Background(tk.BgLayout).Children(func() {
+				switch w.navPage {
+				case NavFocus:
+					w.renderFocusView(c, tk)
+				case NavArchivedProjects:
+					w.renderProjectsView(c, tk, true)
+				case NavProjectBoard:
+					w.renderBoardView(c, tk)
+				case NavJobAll, NavJobActive, NavJobOffer, NavJobClosed:
+					w.renderJobApplicationsView(c, tk)
+				case NavTrash:
+					w.renderTrashView(c, tk)
+				case NavSettings:
+					w.renderSettingsView(c, tk)
+				default:
+					w.renderProjectsView(c, tk, false)
+				}
+			})
 		})
+		if underBar {
+			ui.Box(c.Key("topbar-scroll-edge")).Absolute().Top(0).Left(0).Right(0).Height(topHeight + 10).PassThrough().Material(glassScrollEdge(tk))
+		}
+		w.renderTopbar(c, tk)
 	})
 	w.renderProjectModal(c, tk)
 	w.renderTaskCreateModal(c, tk)

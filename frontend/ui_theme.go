@@ -1,6 +1,9 @@
 package frontend
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/plugins/glass"
+	"github.com/egoist/mygo/ui"
+)
 
 type uiSize int
 
@@ -87,3 +90,27 @@ func (t *uiTokens) Elevate(e ui.Element, level uiElevation) ui.Element {
 
 func applyUITheme(c *ui.Context)       { c.SetTheme(pick(c.Theme().Dark, uiDarkTheme, uiLightTheme)) }
 func tokensOf(c *ui.Context) *uiTokens { return pick(c.Theme().Dark, &darkTokens, &lightTokens) }
+
+// Liquid Glass materials. Glass shows what the window painted under it, so
+// it only reads as glass over content (e.g. a bar floating over a scroll).
+
+// glassBar is the material of bars and capsules floating over content.
+func glassBar() ui.Material { return glass.Glass{} }
+
+// glassButton is the material of a pressable pane of glass.
+func glassButton() ui.Material { return glass.Glass{Interactive: true} }
+
+// glassPrimary is the material of a prominent, accent-tinted glass button.
+func glassPrimary(tk *uiTokens) ui.Material {
+	return glass.Glass{Tint: tk.Primary, Interactive: true}
+}
+
+// glassPanel is the material of large panes, clearer than a control's.
+func glassPanel() ui.Material { return glass.Glass{Clarity: 0.5} }
+
+// glassScrollEdge fades content scrolling under a top bar into the layout
+// background, as macOS's soft scroll edge effect.
+func glassScrollEdge(tk *uiTokens) ui.Material { return glass.ScrollEdge{Background: tk.BgLayout} }
+
+// glassSelection is the fill marking the selected item on glass.
+func (t *uiTokens) GlassSelection() ui.Color { return t.Text.Alpha(pick(t.Dark, float32(0.14), 0.07)) }

@@ -55,7 +55,7 @@ func (w *Workbench) renderTrashView(c *ui.Context, tk *uiTokens) {
 	tc := w.ensureTrashDerived()
 	deletedProjects, filtered := tc.deletedProjects, tc.filtered
 
-	ui.Scroll(c).Fill().Background(tk.BgLayout).Children(func() {
+	ui.Scroll(c).Fill().Background(tk.BgLayout).PaddingTop(w.contentTopInset).ScrollbarInsets(w.contentTopInset, 0, 0, 0).Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Padding(40, 48, 56, 48).Gap(28).WidthPercent(100).MaxWidth(960).Children(func() {
 				uiRowBetween(c, 16, func() {

@@ -150,7 +150,7 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 	case "done":
 		display = fc.doneList
 	}
-	ui.Scroll(c.Key("focus-scroll")).Fill().Background(tk.BgLayout).Children(func() {
+	ui.Scroll(c.Key("focus-scroll")).Fill().Background(tk.BgLayout).PaddingTop(w.contentTopInset).ScrollbarInsets(w.contentTopInset, 0, 0, 0).Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Padding(40, 48, 56, 48).Gap(64).WidthPercent(100).MaxWidth(1200).AlignItems(ui.Start).Children(func() {
 				if showProjects {

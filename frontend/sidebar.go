@@ -8,9 +8,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// topbarHeight is the height of the topbar, which floats over the page.
+func topbarHeight(c *ui.Context) float32 { return max(c.TitleBar().Height+16, float32(64)) }
+
 func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 	bar := c.TitleBar()
-	leftPad, rightPad, topHeight := pick(bar.Left > 0, max(bar.Left+16, float32(84)), float32(16)), max(bar.Right+16, float32(16)), max(bar.Height+16, float32(64))
+	leftPad, rightPad, topHeight := pick(bar.Left > 0, max(bar.Left+16, float32(84)), float32(16)), max(bar.Right+16, float32(16)), topbarHeight(c)
 	iconBtn := func(key, label, tip string, svg *ui.SVG) ui.Element {
 		b := hoverBg(ui.ButtonBase(c.Key(key)).Size(32, 32).Radius(12).Center().Cursor(ui.CursorPointer).Label(label), tk.FillTertiary)
 		b.TextColor(pick(b.Hovered(), tk.Text, tk.TextSecondary)).Children(func() { uiIconBox(c, svg, ui.Color{}) })
@@ -55,7 +58,7 @@ func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 			})
 			w.handleCreateMenuChoice(chosen)
 		}).Justify(ui.End).Grow(1).Basis(0).MinWidth(256)
-	}).Height(topHeight).Padding(0, rightPad, 0, leftPad).Background(tk.BgLayout).DragWindow()
+	}).Absolute().Top(0).Left(0).Right(0).Height(topHeight).Padding(0, rightPad, 0, leftPad).DragWindow()
 }
 
 func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
@@ -75,15 +78,12 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 	}
 	tabs = append(tabs, navTabSpec{"settings", "设置", "设置", "", iconSettings(), w.navPage == NavSettings, func() { w.NavigateTo(NavSettings) }})
 
-	uiRow(c.Key("top-nav-capsule"), 2, func() {
+	capsule := uiRow(c.Key("top-nav-capsule"), 2, func() {
 		for _, tab := range tabs {
 			btn := ui.ButtonBase(c.Key("top-tab-" + tab.key)).Height(32).PaddingX(10).Gap(4).Radius(40).Center().Shrink(0).Cursor(ui.CursorPointer).Label(tab.label)
 			fg := pick(tab.active || btn.Hovered(), tk.Text, tk.TextSecondary)
 			if tab.active {
-				btn.Background(tk.BgElevated)
-				if !tk.Dark {
-					btn.Shadow(0, 1, 4, 0, ui.RGBA(24, 24, 24, 0.08))
-				}
+				btn.Background(tk.GlassSelection())
 			}
 			btn.TextColor(fg).Children(func() {
 				uiIconBox(c, tab.icon, fg)
@@ -94,7 +94,12 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 			})
 			onClick(btn, tab.onTap)
 		}
-	}).Padding(4).Radius(40).Background(tk.FillTertiary).Shrink(0)
+	})
+	capsule.Padding(4).Radius(40).Material(glassBar()).Shrink(0)
+	if !tk.Dark {
+		// Glass over the white layout is nearly white: a soft shadow lifts it.
+		capsule.Shadow(0, 2, 12, 0, ui.RGBA(0, 0, 0, 0.08))
+	}
 }
 
 func (w *Workbench) buildCreateMenuItems() []menuItem {

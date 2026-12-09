@@ -13,7 +13,7 @@ func (w *Workbench) renderProjectsView(c *ui.Context, tk *uiTokens, archived boo
 	list := pick(archived, w.archivedProjects, w.activeProjects)
 	title, pageKey := pick(archived, "已归档项目", "所有项目"), pick(archived, "projects-page-archived", "projects-page-all")
 
-	ui.Scroll(c.Key(pageKey)).Fill().Background(tk.BgLayout).Children(func() {
+	ui.Scroll(c.Key(pageKey)).Fill().Background(tk.BgLayout).PaddingTop(w.contentTopInset).ScrollbarInsets(w.contentTopInset, 0, 0, 0).Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Padding(40, 48, 56, 48).Gap(32).WidthPercent(100).MaxWidth(1120).Children(func() {
 				uiRowBetween(c, 16, func() {
