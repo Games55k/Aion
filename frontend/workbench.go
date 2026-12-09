@@ -234,6 +234,9 @@ type Workbench struct {
 	hiddenModules                                     map[string]bool
 	navPage, lastProjectPage, lastJobPage             NavPage
 	contentTopInset                                   float32 // space the floating topbar covers at the top of the page's scroll
+	navIndicatorX                                     float32 // where in the capsule the top nav selection is going
+	navIndicatorRight                                 bool    // whether it last moved right
+	navIndicatorLanded                                bool    // whether it has reached that place since it left
 	focusTasks                                        []model.Task
 	projectsRestoreFocusID                            string
 	taskDetailFocusTitle, jobDetailFocusFirst         bool

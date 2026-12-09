@@ -105,6 +105,10 @@ func glassPrimary(tk *uiTokens) ui.Material {
 	return glass.Glass{Tint: tk.Primary, Interactive: true}
 }
 
+// glassLens is the material of a selection travelling over glass, as a
+// lens lifted off it.
+func glassLens() ui.Material { return glass.Glass{Style: glass.Clear} }
+
 // glassPanel is the material of large panes, clearer than a control's.
 func glassPanel() ui.Material { return glass.Glass{Clarity: 0.5} }
 
