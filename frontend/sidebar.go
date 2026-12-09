@@ -50,10 +50,10 @@ func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 			onClick(iconBtn("topbar-theme", "切换深浅外观", "切换外观", pick(tk.Dark, iconSun(), iconMoon())), func() { w.ApplyThemeSetting(pick(tk.Dark, ThemeLight, ThemeDark)) })
 
 			chosen := uiDropdownMenu(c.Key("topbar-create-menu"), &w.topMenuOpen, dropdownMenuProps{ItemsFunc: w.buildCreateMenuItems}, func(t ui.Element) {
-				t.Height(32).PaddingX(16).Gap(6).Radius(16).Center().Shrink(0).Cursor(ui.CursorPointer).Label("快速新建").TextColor(ui.RGB(255, 255, 255))
+				t.Size(32, 32).Radius(16).Margin(0, 0, 0, 4).Center().Shrink(0).Cursor(ui.CursorPointer).Label("快速新建").TextColor(ui.RGB(255, 255, 255))
+				uiTooltip(c, t, "快速新建")
 				uiBouncyGlass(c, t, glassTinted(glassSky), t.Hovered(), t.Pressed() || w.topMenuOpen, func() {
-					ui.Icon(c, iconPlus()).FontSize(14)
-					ui.Text(c, "新建").FontSize(13).FontWeight(600).SingleLine()
+					ui.Icon(c, iconPlus()).FontSize(16)
 				})
 			})
 			w.handleCreateMenuChoice(chosen)
