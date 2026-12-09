@@ -221,7 +221,7 @@ func onSelect(c *ui.Context, val *string, p selectProps, label string, fn func()
 }
 
 func onSwitch(c *ui.Context, val *bool, label string, fn func()) {
-	onChange(val, func() { ui.Switch(c, val).Cursor(ui.CursorPointer).Label(label) }, fn)
+	onChange(val, func() { uiGlassSwitch(c, val).Cursor(ui.CursorPointer).Label(label) }, fn)
 }
 
 func textOr(s, fallback string) string { return pick(s == "", fallback, s) }

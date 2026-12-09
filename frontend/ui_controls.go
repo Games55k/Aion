@@ -78,3 +78,48 @@ func styleActionIcon(c *ui.Context, b ui.Element, svg *ui.SVG, p actionIconProps
 	}
 	return b.Background(bg).TextColor(fg).Children(func() { ui.Icon(c, svg).FontSize(18) })
 }
+
+// uiGlassSwitch is a switch toggling *on whose knob is Liquid Glass, as
+// iOS 26's: at rest a white knob on the track, tinted with the accent
+// while on. Pressed, or travelling, the knob lifts into an enlarged lens
+// of clear glass, past the track, bending what is under it; its edges
+// spring apart as the nav selection's do, so that it stretches on its way
+// and wobbles as it lands, then sinks back into the white knob. c must
+// carry the switch's key. With Reduce Motion the knob jumps.
+func uiGlassSwitch(c *ui.Context, on *bool) ui.Element {
+	tk := tokensOf(c)
+	const w, h, in, kw = float32(42), float32(24), float32(2), float32(24)
+	kh := h - 2*in
+	sw := ui.SwitchBase(c, on).Size(w, h).Radius(h / 2).Shrink(0)
+	target := pick(*on, w-in-kw, in)
+	// The edge the knob moves towards leads.
+	l := sw.AnimateTo("l", target, pick(*on, navTrailSpring, navLeadSpring))
+	r := sw.AnimateTo("r", target+kw, pick(*on, navLeadSpring, navTrailSpring))
+	pos := min(max((l-in)/(w-2*in-kw), 0), 1)
+	off := tk.FillBorder().Mix(tk.Text, 0.15)
+	sw.Background(off.Mix(tk.Primary, pos))
+
+	traveling := abs32(l-target) > 0.5 || abs32(r-target-kw) > 0.5
+	lifted := traveling || sw.Pressed()
+	lift := sw.AnimateTo("lift", pick(lifted, float32(1), 0), pick(lifted, navLiftUp, navLiftDown))
+	stretch := min(max((r-l)/kw-1, 0), 1)
+	sx := 1 + 0.4*lift
+	sy := (1 + 0.5*lift) * (1 - 0.25*stretch)
+	shown := min(max(lift*3, 0), 1)
+
+	sw.Children(func() {
+		knob := ui.Box(c).Absolute().Left(l).Top(in).Width(max(r-l, 8)).Height(kh).PassThrough()
+		knob.Children(func() {
+			ui.Box(c).Absolute().Fill().Radius(kh/2).Background(ui.RGB(255, 255, 255)).
+				Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.25)).Opacity(1 - shown)
+			if shown > 0.01 {
+				lens := ui.Box(c).Absolute().Fill().Radius(kh/2).TransformOrigin(0.5, 0.5).Scale(sx, max(sy, 0.6)).
+					Opacity(shown).Material(glassLens())
+				if !tk.Dark {
+					lens.Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.16*shown))
+				}
+			}
+		})
+	})
+	return sw
+}

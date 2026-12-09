@@ -189,7 +189,7 @@ func (w *Workbench) renderSettingsModulesCard(c *ui.Context, tk *uiTokens) {
 							ui.Text(c, "至少保留一个模块").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
 						}
 						checked := visible
-						ui.Switch(c.Key("module-switch-"+m.ID), &checked).Disabled(locked).Cursor(interactiveCursor(locked)).Label("显示模块 " + m.Name)
+						uiGlassSwitch(c.Key("module-switch-"+m.ID), &checked).Disabled(locked).Cursor(interactiveCursor(locked)).Label("显示模块 " + m.Name)
 						if checked != visible {
 							w.SetModuleVisible(m.ID, checked)
 						}
