@@ -246,3 +246,50 @@ func uiGlassSegmented(c *ui.Context, selected *int, labels ...string) ui.Element
 	})
 	return liftGlass(track, tk)
 }
+
+// Springs of a bouncy glass button, by angular speed (rad/s) and damping
+// ratio: the press, and the swell's width and height, which spring out of
+// step so that the glass wobbles as a drop of jelly.
+var (
+	bouncePress  = omegaSpring(16, 0.6)
+	bounceSwellX = omegaSpring(17, 0.42)
+	bounceSwellY = omegaSpring(12, 0.34)
+)
+
+// omegaSpring is the spring of angular speed omega, in rad/s, and damping
+// ratio zeta, below 1 bouncing, of a unit mass.
+func omegaSpring(omega, zeta float64) ui.Animation {
+	return ui.Animation{Spring: ui.SpringOptions{Stiffness: omega * omega, Damping: 2 * zeta * omega}}
+}
+
+// uiBouncyGlass builds e, a button, as bouncy glass filled with m, around
+// content: the pointer over it grows it to 104%, and held (pressed, or its
+// menu open) to 108%, at most 6 DIPs a side; its glass swells besides by
+// 8% of its height, its width and height springing out of step, so that it
+// wobbles like jelly as it grows and settles. Content scales evenly with
+// the button and never distorts. The shadow under the glass deepens as it
+// is held. With Reduce Motion it stays put.
+func uiBouncyGlass(c *ui.Context, e ui.Element, m ui.Material, hovered, held bool, content func()) ui.Element {
+	b := e.LayoutBounds()
+	w, h := max(b.W, 1), max(b.H, 1)
+	most := 1 + 12/w
+	target := float32(1)
+	switch {
+	case held:
+		target = min(1.08, most)
+	case hovered:
+		target = min(1.04, most)
+	}
+	s := e.AnimateTo("bounce-scale", target, bouncePress)
+	p := e.AnimateTo("bounce-press", pick(held, float32(1), 0), bouncePress)
+	swell := pick(hovered || held, float32(1), 0)
+	grow := h * 0.08
+	gx := e.AnimateTo("bounce-swell-x", swell, bounceSwellX) * grow
+	gy := e.AnimateTo("bounce-swell-y", swell, bounceSwellY) * grow
+	return e.TransformOrigin(0.5, 0.5).Scale(s, s).Children(func() {
+		ui.Box(c).Absolute().Top(-gy).Bottom(-gy).Left(-gx).Right(-gx).Radius(max(h/2+gy, 1)).
+			ZIndex(-1).PassThrough().Material(m).
+			Shadow(0, 1.5+1.5*p, 5+4*p, 0, ui.RGBA(0, 0, 0, 0.066+0.054*p))
+		content()
+	})
+}

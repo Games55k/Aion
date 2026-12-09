@@ -50,10 +50,10 @@ func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 			onClick(iconBtn("topbar-theme", "切换深浅外观", "切换外观", pick(tk.Dark, iconSun(), iconMoon())), func() { w.ApplyThemeSetting(pick(tk.Dark, ThemeLight, ThemeDark)) })
 
 			chosen := uiDropdownMenu(c.Key("topbar-create-menu"), &w.topMenuOpen, dropdownMenuProps{ItemsFunc: w.buildCreateMenuItems}, func(t ui.Element) {
-				bg := pick(t.Pressed() || w.topMenuOpen, tk.PrimaryActive, pick(t.Hovered(), tk.PrimaryHover, tk.Primary))
-				t.Height(32).Padding(0, 12, 0, 8).Gap(4).Radius(40).Center().Shrink(0).Cursor(ui.CursorPointer).Label("快速新建").Background(bg).TextColor(ui.RGB(255, 255, 255)).Children(func() {
-					uiIconBox(c, iconPlus(), ui.RGB(255, 255, 255))
-					ui.Text(c, "新建").FontSize(14).FontWeight(500).SingleLine()
+				t.Height(32).PaddingX(16).Gap(6).Radius(16).Center().Shrink(0).Cursor(ui.CursorPointer).Label("快速新建").TextColor(ui.RGB(255, 255, 255))
+				uiBouncyGlass(c, t, glassTinted(glassSky), t.Hovered(), t.Pressed() || w.topMenuOpen, func() {
+					ui.Icon(c, iconPlus()).FontSize(14)
+					ui.Text(c, "新建").FontSize(13).FontWeight(600).SingleLine()
 				})
 			})
 			w.handleCreateMenuChoice(chosen)

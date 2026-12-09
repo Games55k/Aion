@@ -109,6 +109,13 @@ func glassPrimary(tk *uiTokens) ui.Material {
 // lens lifted off it.
 func glassLens() ui.Material { return glass.Glass{Style: glass.Clear} }
 
+// glassSky is the sky blue of a tinted glass button.
+var glassSky = ui.Hex("#0ea5e9")
+
+// glassTinted is the material of a glass button tinted with c, a solid
+// color, of which a little of the glass shows.
+func glassTinted(c ui.Color) ui.Material { return glass.Glass{Tint: c} }
+
 // glassPanel is the material of large panes, clearer than a control's.
 func glassPanel() ui.Material { return glass.Glass{Clarity: 0.5} }
 
