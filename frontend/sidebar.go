@@ -14,8 +14,10 @@ func topbarHeight(c *ui.Context) float32 { return max(c.TitleBar().Height+16, fl
 func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 	bar := c.TitleBar()
 	leftPad, rightPad, topHeight := pick(bar.Left > 0, max(bar.Left+16, float32(84)), float32(16)), max(bar.Right+16, float32(16)), topbarHeight(c)
+	// The icon buttons sit on a capsule of glass, as the nav's tabs do: round,
+	// with the nav's selection fill while hovered.
 	iconBtn := func(key, label, tip string, svg *ui.SVG) ui.Element {
-		b := hoverBg(ui.ButtonBase(c.Key(key)).Size(32, 32).Radius(12).Center().Cursor(ui.CursorPointer).Label(label), tk.FillTertiary)
+		b := hoverBg(ui.ButtonBase(c.Key(key)).Size(32, 32).Radius(16).Center().Cursor(ui.CursorPointer).Label(label), tk.GlassSelection())
 		b.TextColor(pick(b.Hovered(), tk.Text, tk.TextSecondary)).Children(func() { uiIconBox(c, svg, ui.Color{}) })
 		return uiTooltip(c, b, tip)
 	}
@@ -23,42 +25,55 @@ func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 	uiRowBetween(c.Key("aion-topbar"), 8, func() {
 		ui.Box(c).Grow(1).Basis(0).MinWidth(0)
 		w.renderTopNavCapsule(c, tk)
-		uiRow(c, 4, func() {
+		uiRow(c, 10, func() {
 			if info := w.UpdateCapability(); hasSidebarUpdateIndicator(info) {
 				w.renderSidebarUpdateButton(c, tk, info)
 			}
-			searchBtn := iconBtn("topbar-cmd-palette", "打开全局命令面板", "搜索 ⌘K", iconSearch())
-			if !w.cmdPaletteOpen && w.cmdPaletteRestoreFocus {
-				searchBtn.Focus(ui.FocusOptions{PreventScroll: true})
-				w.cmdPaletteRestoreFocus = false
-			}
-			onClick(searchBtn, w.OpenCommandPalette)
-
-			trashBtn := ui.ButtonBase(c.Key("topbar-trash")).Height(32).PaddingX(6).Gap(4).Radius(12).Center().Cursor(ui.CursorPointer).Label("回收站")
-			if w.navPage == NavTrash || trashBtn.Hovered() {
-				trashBtn.Background(tk.FillTertiary)
-			}
-			trashBtn.TextColor(pick(w.navPage == NavTrash, tk.Primary, pick(trashBtn.Hovered(), tk.Text, tk.TextSecondary))).Children(func() {
-				uiIconBox(c, iconTrash2(), ui.Color{})
-				if len(w.trashItems) > 0 {
-					ui.Text(c, strconv.Itoa(len(w.trashItems))).Font("monospace").FontSize(14).SingleLine()
-				}
-			})
-			uiTooltip(c, trashBtn, "回收站")
-			onClick(trashBtn, func() { w.NavigateTo(NavTrash) })
-			onClick(iconBtn("topbar-feedback", "问题反馈", "问题反馈 (GitHub Issues)", iconMessageSquare()), w.OpenFeedbackPage)
-			onClick(iconBtn("topbar-theme", "切换深浅外观", "切换外观", pick(tk.Dark, iconSun(), iconMoon())), func() { w.ApplyThemeSetting(pick(tk.Dark, ThemeLight, ThemeDark)) })
-
-			chosen := uiDropdownMenu(c.Key("topbar-create-menu"), &w.topMenuOpen, dropdownMenuProps{ItemsFunc: w.buildCreateMenuItems}, func(t ui.Element) {
-				t.Size(32, 32).Radius(16).Margin(0, 0, 0, 4).Center().Shrink(0).Cursor(ui.CursorPointer).Label("快速新建").TextColor(ui.RGB(255, 255, 255))
-				uiTooltip(c, t, "快速新建")
-				uiBouncyGlass(c, t, glassTinted(glassSky), t.Hovered(), t.Pressed() || w.topMenuOpen, func() {
-					ui.Icon(c, iconPlus()).FontSize(16)
-				})
-			})
-			w.handleCreateMenuChoice(chosen)
+			w.renderTopbarTools(c, tk, iconBtn)
+			w.renderTopbarCreate(c)
 		}).Justify(ui.End).Grow(1).Basis(0).MinWidth(256)
 	}).Absolute().Top(0).Left(0).Right(0).Height(topHeight).Padding(0, rightPad, 0, leftPad).DragWindow()
+}
+
+// renderTopbarTools draws the topbar's tools, search, trash, feedback and
+// theme, on one capsule of glass as high as the nav's.
+func (w *Workbench) renderTopbarTools(c *ui.Context, tk *uiTokens, iconBtn func(key, label, tip string, svg *ui.SVG) ui.Element) {
+	liftGlass(uiRow(c.Key("topbar-tools"), 2, func() {
+		searchBtn := iconBtn("topbar-cmd-palette", "打开全局命令面板", "搜索 ⌘K", iconSearch())
+		if !w.cmdPaletteOpen && w.cmdPaletteRestoreFocus {
+			searchBtn.Focus(ui.FocusOptions{PreventScroll: true})
+			w.cmdPaletteRestoreFocus = false
+		}
+		onClick(searchBtn, w.OpenCommandPalette)
+
+		trashBtn := ui.ButtonBase(c.Key("topbar-trash")).Height(32).MinWidth(32).PaddingX(4).Gap(2).Radius(16).Center().Cursor(ui.CursorPointer).Label("回收站")
+		if w.navPage == NavTrash || trashBtn.Hovered() {
+			trashBtn.Background(tk.GlassSelection())
+		}
+		trashBtn.TextColor(pick(w.navPage == NavTrash, tk.Primary, pick(trashBtn.Hovered(), tk.Text, tk.TextSecondary))).Children(func() {
+			uiIconBox(c, iconTrash2(), ui.Color{})
+			if len(w.trashItems) > 0 {
+				ui.Text(c, strconv.Itoa(len(w.trashItems))).Font("monospace").FontSize(14).Margin(0, 4, 0, 0).SingleLine()
+			}
+		})
+		uiTooltip(c, trashBtn, "回收站")
+		onClick(trashBtn, func() { w.NavigateTo(NavTrash) })
+		onClick(iconBtn("topbar-feedback", "问题反馈", "问题反馈 (GitHub Issues)", iconMessageSquare()), w.OpenFeedbackPage)
+		onClick(iconBtn("topbar-theme", "切换深浅外观", "切换外观", pick(tk.Dark, iconSun(), iconMoon())), func() { w.ApplyThemeSetting(pick(tk.Dark, ThemeLight, ThemeDark)) })
+	}).Padding(4).Radius(40).Material(glassBar()).Shrink(0), tk)
+}
+
+// renderTopbarCreate draws the create button, a circle of bouncy sky glass
+// as high as the capsules beside it, opening the create menu.
+func (w *Workbench) renderTopbarCreate(c *ui.Context) {
+	chosen := uiDropdownMenu(c.Key("topbar-create-menu"), &w.topMenuOpen, dropdownMenuProps{ItemsFunc: w.buildCreateMenuItems}, func(t ui.Element) {
+		t.Size(40, 40).Radius(20).Center().Shrink(0).Cursor(ui.CursorPointer).Label("快速新建").TextColor(ui.RGB(255, 255, 255))
+		uiTooltip(c, t, "快速新建")
+		uiBouncyGlass(c, t, glassTinted(glassSky), t.Hovered(), t.Pressed() || w.topMenuOpen, func() {
+			ui.Icon(c, iconPlus()).FontSize(18)
+		})
+	})
+	w.handleCreateMenuChoice(chosen)
 }
 
 func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
