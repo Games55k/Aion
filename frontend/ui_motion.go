@@ -40,17 +40,22 @@ func fadeTransition() ui.ElementTransition {
 type motionLayer struct {
 	bitmap *ui.Bitmap
 	pixels ui.Rect
+	bounds ui.Rect
 }
 
 func (*motionLayer) EffectMargin() ui.Point { return ui.Point{X: 4, Y: 4} }
 
 func (l *motionLayer) PaintEffect(p *ui.Painter, box ui.Rect, bitmap *ui.Bitmap, inset ui.Point) {
-	l.bitmap = bitmap
+	l.bitmap, l.bounds = bitmap, box
 	l.pixels = ui.Rect{X: inset.X, Y: inset.Y, W: box.W * p.Scale(), H: box.H * p.Scale()}
 }
 
 func (l *motionLayer) draw(p *ui.Painter, box ui.Rect) {
-	if l.bitmap == nil || l.pixels.W <= 0 || l.pixels.H <= 0 {
+	l.drawAlpha(p, box, 1)
+}
+
+func (l *motionLayer) drawAlpha(p *ui.Painter, box ui.Rect, alpha float32) {
+	if alpha <= 0 || l.bitmap == nil || l.pixels.W <= 0 || l.pixels.H <= 0 {
 		return
 	}
 	// Include the focus ring and sample from the same pixel phase as the live
@@ -58,7 +63,7 @@ func (l *motionLayer) draw(p *ui.Painter, box ui.Rect) {
 	w, h := l.bitmap.Size()
 	sx, sy := box.W/l.pixels.W, box.H/l.pixels.H
 	dst := ui.Rect{X: box.X - l.pixels.X*sx, Y: box.Y - l.pixels.Y*sy, W: float32(w) * sx, H: float32(h) * sy}
-	p.ImageRegion(l.bitmap, ui.Rect{}, dst, ui.ImageOptions{})
+	p.ImageRegion(l.bitmap, ui.Rect{}, dst, ui.ImageOptions{Tint: ui.RGB(255, 255, 255).Alpha(alpha)})
 }
 
 func motionDecoration(c *ui.Context) ui.Element {
@@ -249,4 +254,63 @@ func tabPane(c *ui.Context, host, pane ui.Element, index int, keyboard bool) ui.
 	return pane.Transition(ui.ElementTransition{Colors: true,
 		Animation: &ui.Animation{Duration: duration / 2, Delay: duration / 2, Ease: continuityEase, NonMotion: true},
 		Enter:     &ui.Motion{}, Exit: &ui.Motion{}, ExitDuration: duration * 3 / 10, ExitDelay: -1})
+}
+
+// modalMotion lives on the permanent workspace, so dismissing a modal
+// releases its controls immediately and reversing it resumes the same tracks.
+type modalMotion struct {
+	open, reduced                       bool
+	position, phase, outgoing, incoming float32
+	duration                            time.Duration
+	window                              ui.Point
+}
+
+func (m *modalMotion) update(c *ui.Context, driver ui.Element, key string, open bool, duration time.Duration) {
+	target := pick(open, float32(1), 0)
+	w, h := c.Size()
+	window := ui.Point{X: w, Y: h}
+	resized := m.window != (ui.Point{}) && window != m.window
+	if open != m.open || m.duration == 0 {
+		m.duration = max(time.Millisecond, time.Duration(float32(duration)*abs32(target-m.phase)))
+	}
+	m.open, m.reduced, m.window = open, c.Preferences().ReduceMotion, window
+	if resized {
+		m.position = driver.Jump(key+"-position", target)
+		m.phase = driver.Jump(key+"-phase", target)
+		m.incoming = driver.Jump(key+"-incoming", target)
+		m.outgoing = driver.Jump(key+"-outgoing", 1-target)
+		return
+	}
+	if m.reduced {
+		m.position = driver.Jump(key+"-position", target)
+		m.phase = driver.AnimateTo(key+"-phase", target, reducedFade)
+		m.incoming, m.outgoing = m.phase, 1-m.phase
+		driver.Jump(key+"-incoming", m.incoming)
+		driver.Jump(key+"-outgoing", m.outgoing)
+		return
+	}
+	m.phase = driver.AnimateTo(key+"-phase", target, ui.Animation{Duration: m.duration, Ease: ui.Linear, NonMotion: true})
+	m.position = driver.AnimateTo(key+"-position", target, ui.Animation{Duration: m.duration, Ease: continuityEase})
+	in, out := ui.Animation{Duration: m.duration / 2, Delay: m.duration / 2, Ease: ui.EaseInOut, NonMotion: true}, ui.Animation{Duration: m.duration * 3 / 10, Ease: ui.EaseInOut, NonMotion: true}
+	if !open {
+		in, out = out, in
+	}
+	m.incoming = driver.AnimateTo(key+"-incoming", target, in)
+	m.outgoing = driver.AnimateTo(key+"-outgoing", 1-target, out)
+}
+
+func (m *modalMotion) moving() bool {
+	target := pick(m.open, float32(1), 0)
+	return m.phase != target || m.position != target || m.incoming != target || m.outgoing != 1-target
+}
+
+func mixRect(a, b ui.Rect, k float32) ui.Rect {
+	return ui.Rect{X: a.X + (b.X-a.X)*k, Y: a.Y + (b.Y-a.Y)*k, W: a.W + (b.W-a.W)*k, H: a.H + (b.H-a.H)*k}
+}
+
+func paintModalSurface(p *ui.Painter, tk *uiTokens, r ui.Rect, radius, elevation, opacity float32) {
+	shadow := shadowLayers[boxShadow]
+	p.Shadow(r, radius, 0, shadow.y*elevation, shadow.blur*elevation, 0, ui.RGBA(0, 0, 0, pick(tk.Dark, shadow.dark, shadow.light)*elevation*opacity))
+	p.Shadow(r, radius, 0, 0, 0, 1, pick(tk.Dark, ui.RGBA(255, 255, 255, .18), ui.RGBA(0, 0, 0, .05)).Alpha(elevation*opacity))
+	p.Fill(r, tk.BgElevated.Alpha(opacity), radius)
 }

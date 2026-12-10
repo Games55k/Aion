@@ -156,7 +156,15 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 				for idx, task := range tasks {
 					card := w.renderTaskCard(c.Key(task.ID), tk, task, idx, len(tasks)).ColumnStart(1).RowStart(idx + 1)
 					cardEls[idx] = card
-					motion.present(c, card, task, idx, tk.Dark, w.selectedTaskID == task.ID)
+					launching := w.taskFlight.sourceID == task.ID && w.detailModalOpen() && !w.taskFlight.open
+					hide := w.taskFlight.captureCard(card, task.ID, launching)
+					visual := motion.present(c, card, task, idx, tk.Dark, w.selectedTaskID == task.ID, hide)
+					if launching && visual.W > 0 {
+						f := &w.taskFlight
+						f.sourceTitle.X += visual.X - f.source.X
+						f.sourceTitle.Y += visual.Y - f.source.Y
+						f.source = visual
+					}
 				}
 			}).Padding(8, 0)
 		})
@@ -253,7 +261,7 @@ type boardPresentation struct {
 	width, height                    float32
 }
 
-func (m *boardMotion) present(c *ui.Context, card ui.Element, task model.Task, index int, dark, selected bool) {
+func (m *boardMotion) present(c *ui.Context, card ui.Element, task model.Task, index int, dark, selected, hide bool) ui.Rect {
 	card.ObserveInput(func(e ui.InputEvent) {
 		if e.Kind == ui.InputPointerDown && e.Button == 0 {
 			m.press = ui.Point{X: e.X, Y: e.Y}
@@ -290,6 +298,9 @@ func (m *boardMotion) present(c *ui.Context, card ui.Element, task model.Task, i
 		tr.Duration, tr.Position, tr.Colors, tr.Fly, tr.Enter, tr.Exit = -1, false, true, false, nil, nil
 	}
 	v.Transition(tr)
+	if hide {
+		return v.Bounds()
+	}
 	// At rest paint the controls directly. Refresh the presentation when the
 	// model or its appearance changes, so a disappearing card can leave with
 	// its last image even though its input tree is already gone.
@@ -316,12 +327,13 @@ func (m *boardMotion) present(c *ui.Context, card ui.Element, task model.Task, i
 	if moving {
 		v.ZIndex(1)
 	}
+	return v.Bounds()
 }
 
 func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, indexInCol, colCount int) ui.Element {
 	selected, dueTrimmed := w.selectedTaskID == t.ID, strings.TrimSpace(t.DueDate)
 	card := ui.Column(c).Padding(20).Gap(12).Radius(16).Background(tk.BgElevated).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer).
-		Label("任务卡片 " + t.Title).Drag(DragTaskPayload{TaskID: t.ID, FromStatus: t.Status})
+		Focusable().Label("任务卡片 " + t.Title).Drag(DragTaskPayload{TaskID: t.ID, FromStatus: t.Status})
 	if selected {
 		card.InsetShadow(0, 0, 0, 2, tk.Primary)
 	}
@@ -332,6 +344,7 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 		card.Focus(ui.FocusOptions{PreventScroll: true})
 		w.taskDetailRestoreFocusID = ""
 	}
+	openFromMenu := false
 	switch ch := uiContextMenu(c, card, dropdownMenuProps{ItemsFunc: func() []menuItem {
 		return []menuItem{
 			{Key: "open", Label: "打开任务详情", Icon: iconSquarePen()}, {Divider: true},
@@ -344,7 +357,7 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 		}
 	}}); ch {
 	case "open":
-		w.SelectTask(t.ID)
+		openFromMenu = true
 	case "move:planned", "move:in_progress", "move:done":
 		w.MoveTaskToColumn(t.ID, model.Status(strings.TrimPrefix(ch, "move:")), 0)
 	case "step:up", "step:down":
@@ -354,8 +367,17 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 	}
 
 	actionClicked := false
+	var title ui.Element
 	card.Children(func() {
-		ui.Text(c, t.Title).FontSize(14).FontWeight(600).TextColor(pick(t.Status == model.Done, tk.TextSecondary, tk.Text))
+		title = ui.Text(c, t.Title).FontSize(14).FontWeight(600).TextColor(pick(t.Status == model.Done, tk.TextSecondary, tk.Text))
+		if w.taskFlight.sourceID == t.ID {
+			if !w.taskFlight.open || !w.taskFlight.moving() {
+				w.taskFlight.sourceTitle = title.Bounds()
+			}
+			if w.taskFlight.moving() && w.taskFlight.phase <= .7 && !w.taskFlight.reduced {
+				w.taskFlight.takeTitle(title, t.Title)
+			}
+		}
 		uiRow(c, 6, func() {
 			prioOpen := ui.Local(card, "prioOpen", func() bool { return false })
 			pLabel, pFg, pBg, pHover := priorityPillSpec(tk, t.Priority)
@@ -434,10 +456,16 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 			})
 		}
 	})
-	if !w.detailModalOpen() && (card.Shortcut(0, ui.KeyEnter) || card.Shortcut(0, ui.KeySpace)) {
+	keyboard := !w.detailModalOpen() && card.Focused() && (card.Shortcut(0, ui.KeyEnter) || card.Shortcut(0, ui.KeySpace))
+	if keyboard || openFromMenu || card.Clicked() && !actionClicked {
 		w.SelectTask(t.ID)
-	} else if card.Clicked() && !actionClicked {
-		w.SelectTask(t.ID)
+		if w.selectedTaskID == t.ID && w.detailModalOpen() && card.InView() {
+			f := &w.taskFlight
+			if !c.Preferences().ReduceMotion {
+				w.taskFlight.takeTitle(title, t.Title)
+			}
+			f.sourceID, f.source, f.sourceTitle, f.seen, f.keyboard = t.ID, card.Bounds(), title.Bounds(), true, keyboard || openFromMenu && w.navigationKeyboard
+		}
 	}
 	return card
 }

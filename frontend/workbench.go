@@ -237,6 +237,7 @@ type Workbench struct {
 	contentTopInset                                   float32 // space the floating topbar covers at the top of the page's scroll
 	focusTasks                                        []model.Task
 	projectsRestoreFocusID                            string
+	taskFlight                                        taskDetailFlight
 	taskDetailFocusTitle, jobDetailFocusFirst         bool
 	taskDetailRestoreFocusID, jobDetailRestoreFocusID string
 
@@ -948,6 +949,9 @@ func (w *Workbench) SelectTask(taskID string) {
 		return
 	}
 	if w.selectedTaskID == taskID && w.detailTask != nil {
+		if !w.detailExpanded {
+			w.taskDetailFocusTitle = true
+		}
 		w.detailExpanded = true
 		return
 	}
@@ -963,6 +967,7 @@ func (w *Workbench) SelectTask(taskID string) {
 	if err != nil {
 		return
 	}
+	w.taskFlight.sourceID, w.taskFlight.keyboard = "", w.navigationKeyboard
 	w.taskAttachments[t.ID] = atts
 	w.selectedTaskID, w.detailExpanded, w.taskDetailFocusTitle, w.taskDetailRestoreFocusID, w.lastSavedAt = t.ID, true, true, "", time.Time{}
 	w.clearDetailTransientInputs()
@@ -1802,7 +1807,10 @@ func (w *Workbench) View(c *ui.Context) {
 	topHeight := topbarHeight(c)
 	underBar := scrollsUnderTopbar(w.navPage) && !w.hasSettingErrors()
 	w.contentTopInset = pick(underBar, topHeight, 0)
-	ui.Box(c).Fill().Background(tk.BgLayout).TextColor(tk.Text).FontSize(tk.FontSize).ObserveInput(func(e ui.InputEvent) {
+	root := ui.Box(c).Fill().Background(tk.BgLayout).TextColor(tk.Text).FontSize(tk.FontSize)
+	w.taskFlight.seen = false
+	w.taskFlight.update(c, root, "task-detail", w.detailModalOpen(), pick(w.taskFlight.keyboard, 260*time.Millisecond, 350*time.Millisecond))
+	root.ObserveInput(func(e ui.InputEvent) {
 		switch e.Kind {
 		case ui.InputKeyDown:
 			w.navigationKeyboard = true
@@ -1847,7 +1855,7 @@ func (w *Workbench) View(c *ui.Context) {
 	})
 	w.renderProjectModal(c, tk)
 	w.renderTaskCreateModal(c, tk)
-	w.renderTaskDetailModal(c, tk)
+	w.renderTaskDetailModal(c, tk, root)
 	w.renderJobCreateModal(c, tk)
 	w.renderJobDetailModal(c, tk)
 	w.renderJobCloseModal(c, tk)

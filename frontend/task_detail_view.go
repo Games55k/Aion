@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"aion/backend/model"
 
@@ -18,14 +19,170 @@ var markdownTools = []struct{ Key, Label, Snippet string }{
 	{"quote", "引用", "> 引用说明\n"}, {"link", "链接", "[链接文字](https://example.com)"},
 }
 
-func (w *Workbench) renderTaskDetailModal(c *ui.Context, tk *uiTokens) {
+type taskDetailFlight struct {
+	modalMotion
+	sourceID                           string
+	source, sourceTitle, panelLocal    ui.Rect
+	sourceBody, sourceInk, form, title motionLayer
+	caption                            string
+	shapedWidth                        float32
+	lines                              []ui.TextLine
+	unwrapped                          *ui.TextLayout
+	scroll                             ui.ScrollState
+	capturedScroll                     float32
+	seen, keyboard                     bool
+	refresh                            int
+	version                            time.Time
+}
+
+func (f *taskDetailFlight) captureCard(card ui.Element, id string, launching bool) bool {
+	if id != f.sourceID {
+		return false
+	}
+	f.seen = card.InView()
+	if b := card.Bounds(); b.W > 0 && (!f.open || !f.moving()) {
+		f.source = b
+	}
+	if !f.seen || !launching && !f.moving() || f.reduced {
+		return false
+	}
+	if f.phase > .7 {
+		// The selected card remains behind the settled dialog. Restore it
+		// under the scrim once the shared surface has cleared its slot.
+		card.Opacity(ui.EaseInOut((f.phase - .7) / .3))
+	} else {
+		card.Effect(&f.sourceBody)
+	}
+	return true
+}
+
+func (f *taskDetailFlight) takeTitle(title ui.Element, value string) {
+	title.Effect(&f.sourceInk)
+	b := title.Bounds()
+	if b.W <= 0 || f.caption == value && f.shapedWidth == b.W {
+		return
+	}
+	f.caption, f.shapedWidth = value, b.W
+	font := ui.Font{Size: 14, Weight: 600}
+	f.lines = ui.ShapeText(value, font, b.W).Lines()
+	if len(f.lines) > 1 {
+		f.unwrapped = ui.ShapeText(value, ui.Font{Size: 14}, 0)
+	}
+}
+
+// Move the original wrapped lines into their positions in the single-line
+// editor. Each line samples the one source texture, including for CJK text.
+func (f *taskDetailFlight) paintWrappedTitle(p *ui.Painter, dest ui.Rect, k float32) {
+	layer := &f.sourceInk
+	sx, sy := layer.pixels.W/layer.bounds.W, layer.pixels.H/layer.bounds.H
+	for _, line := range f.lines {
+		r := line.Rect
+		from := ui.Rect{X: f.sourceTitle.X + r.X, Y: f.sourceTitle.Y + r.Y, W: r.W, H: r.H}
+		first, last := f.unwrapped.Caret(line.Start), f.unwrapped.Caret(line.End)
+		to := ui.Rect{X: dest.X + min(first.X, last.X), Y: dest.Y + (dest.H-first.H)/2, W: abs32(last.X - first.X), H: first.H}
+		src := ui.Rect{X: layer.pixels.X + r.X*sx, Y: layer.pixels.Y + r.Y*sy, W: r.W * sx, H: r.H * sy}
+		p.ImageRegion(layer.bitmap, src, mixRect(from, to, k), ui.ImageOptions{})
+	}
+}
+
+func (f *taskDetailFlight) paint(p *ui.Painter, tk *uiTokens) {
+	end := f.form.bounds
+	if end.W <= 0 || end.H <= 0 {
+		return
+	}
+	shared := f.sourceID != "" && f.seen && f.source.W > 0 && !f.reduced
+	start := end
+	start.X += 28
+	if shared {
+		start = f.source
+	}
+	pos := f.position
+	if f.reduced {
+		pos = 1
+	}
+	box := mixRect(start, end, pos)
+	radius := float32(24)
+	if shared {
+		radius = 16 + 8*pos
+	}
+	opacity := float32(1)
+	if f.reduced {
+		opacity = f.phase
+	}
+	paintModalSurface(p, tk, box, radius, pos, opacity)
+	p.Clip(box, radius, func() {
+		if shared && f.outgoing > 0 {
+			parts := f.source
+			parts.X, parts.Y = box.X, box.Y
+			f.sourceBody.drawAlpha(p, parts, f.outgoing)
+		}
+		content := end
+		content.X, content.Y = box.X, box.Y
+		f.form.drawAlpha(p, content, f.incoming)
+		// The focused editor supplies the one title image, including edits
+		// made in flight. Keep its glyph aspect ratio independent of the
+		// card-to-panel scale and reveal its line within the growing box.
+		r := f.title.bounds
+		r.X += end.X - f.panelLocal.X
+		r.Y += end.Y - f.panelLocal.Y
+		if shared && f.sourceTitle.W > 0 {
+			dest := r
+			r = mixRect(f.sourceTitle, dest, pos)
+			glyphBox := dest
+			glyphBox.X, glyphBox.Y = r.X, r.Y
+			p.Clip(r, 0, func() {
+				if len(f.lines) > 1 && f.sourceInk.bitmap != nil && pos < .999 {
+					f.paintWrappedTitle(p, dest, pos)
+				} else if f.title.bitmap != nil {
+					f.title.draw(p, glyphBox)
+				} else {
+					f.sourceInk.drawAlpha(p, ui.Rect{X: r.X, Y: r.Y, W: f.sourceTitle.W, H: f.sourceTitle.H}, f.outgoing)
+				}
+			})
+		} else {
+			r.X += box.X - end.X
+			r.Y += box.Y - end.Y
+			f.title.drawAlpha(p, r, f.incoming)
+		}
+	})
+}
+
+func (w *Workbench) renderTaskDetailModal(c *ui.Context, tk *uiTokens, driver ui.Element) {
+	f := &w.taskFlight
+	f.update(c, driver, "task-detail", w.detailModalOpen(), pick(f.keyboard, 260*time.Millisecond, 350*time.Millisecond))
+	mask := ui.RGBA(24, 24, 24, .24)
 	if !w.detailModalOpen() {
+		if f.moving() && f.form.bitmap != nil {
+			ui.Overlay(c, func() {
+				motionDecoration(c.Key("task-detail-exit")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+					Background(mask.Alpha(f.phase)).Draw(func(p *ui.Painter, _ ui.Rect) { f.paint(p, tk) })
+			})
+		} else if !f.moving() {
+			*f = taskDetailFlight{modalMotion: f.modalMotion}
+		}
 		return
 	}
 	t, dialogOpen := *w.detailTask, true
 	ui.DialogBase(c.Key("task-detail-dialog"), &dialogOpen, func(backdrop, panel ui.Element) {
-		backdrop.Padding(20).Background(ui.RGBA(24, 24, 24, 0.24)).Justify(ui.End).AlignItems(ui.Stretch)
+		backdrop.Padding(20).Background(mask.Alpha(f.phase)).Justify(ui.End).AlignItems(ui.End)
+		backdrop.ObserveInput(func(e ui.InputEvent) {
+			f.refresh = 2
+			if e.Kind == ui.InputPointerDown {
+				f.keyboard = false
+			} else if e.Kind == ui.InputKeyDown && e.Key == ui.KeyEscape {
+				f.keyboard = true
+			}
+		})
 		tk.Elevate(panel.Width(580).MaxWidthPercent(100).MaxHeightPercent(100).Radius(24).Clip().Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize).Label("任务详情弹窗"), boxShadow)
+		capture := f.moving() || f.refresh > 0 || f.form.bounds != panel.LayoutBounds() || f.version != t.UpdatedAt || f.scroll.Y != f.capturedScroll
+		if capture {
+			f.refresh = max(0, f.refresh-1)
+			f.version, f.capturedScroll = t.UpdatedAt, f.scroll.Y
+			f.title.bitmap = nil
+			panel.NoShadow().Background(ui.Transparent).Effect(&f.form).Draw(func(_ *ui.Painter, r ui.Rect) { f.panelLocal = r })
+			backdrop.DrawOver(func(p *ui.Painter, _ ui.Rect) { f.paint(p, tk) })
+			c.AnimationFrame()
+		}
 		if dropped := panel.DroppedFiles(); len(dropped) > 0 {
 			w.ImportAttachmentsToSelectedTask(dropped)
 		}
@@ -52,7 +209,7 @@ func (w *Workbench) renderTaskDetailModal(c *ui.Context, tk *uiTokens) {
 						w.SoftDeleteTask(t.ID)
 						return
 					}
-					uiClickIcon(c, iconX(), actionIconProps{Title: "关闭详情弹窗"}, w.ClearSelectedTask)
+					uiClickIcon(c, iconX(), actionIconProps{Title: "关闭详情弹窗"}, func() { dialogOpen = false })
 				}).Shrink(0)
 			}).Padding(20, 24, 12, 24).Shrink(0)
 			if w.detailTask == nil {
@@ -60,7 +217,7 @@ func (w *Workbench) renderTaskDetailModal(c *ui.Context, tk *uiTokens) {
 			}
 
 			saveDirty := func() { w.dirty = true; _ = w.SaveSelectedTask() }
-			ui.Scroll(c.Key("detail-scroll-" + t.ID)).Shrink(1).AlignSelf(ui.Stretch).Children(func() {
+			ui.Scroll(c.Key("detail-scroll-" + t.ID)).TrackScroll(&f.scroll).Shrink(1).AlignSelf(ui.Stretch).Children(func() {
 				uiCol(c, 18, func() {
 					uiBusyBanner(c, tk, "detail-busy-banner", w, 12)
 					uiAlertIf(w.attachmentOpenTaskID == t.ID && w.attachmentOpenErr != "", c.Key("attachment-open-error"), "附件打开失败", alertProps{Type: alertError, Description: w.attachmentOpenErr})
@@ -69,6 +226,12 @@ func (w *Workbench) renderTaskDetailModal(c *ui.Context, tk *uiTokens) {
 					uiField(c.Key("detail-sec-title"), tk, "任务标题", func() {
 						onChange(&w.editTitle, func() {
 							inp := uiInput(c.Key("detail-title-"+t.ID), &w.editTitle, inputProps{Placeholder: "输入任务标题（必填）", Size: sizeLarge, Invalid: strings.TrimSpace(w.editTitle) == ""}).Label("任务详情标题")
+							if capture {
+								if f.sourceID != "" && !f.reduced {
+									inp.FontWeight(600 - int(200*f.position))
+								}
+								inp.Effect(&f.title)
+							}
 							if w.taskDetailFocusTitle {
 								inp.Focus()
 								w.taskDetailFocusTitle = false
@@ -133,6 +296,7 @@ func (w *Workbench) renderTaskDetailModal(c *ui.Context, tk *uiTokens) {
 	})
 	if !dialogOpen {
 		w.ClearSelectedTask()
+		c.Invalidate()
 	}
 }
 
