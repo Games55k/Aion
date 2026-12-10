@@ -418,6 +418,9 @@ func (s *themeSweepState) prepare(c *ui.Context, targetDark bool) (visualDark bo
 			s.toDark = targetDark
 			s.hasFrozenSweep = false
 			s.phase = themeSweepCapture
+			// Request a full view rebuild on the next VSync (not merely a
+			// painter-only repaint, which would skip View and re-run capture).
+			c.AnimationFrame()
 			return s.fromDark
 		}
 		return targetDark
@@ -430,6 +433,7 @@ func (s *themeSweepState) prepare(c *ui.Context, targetDark bool) (visualDark bo
 			return targetDark
 		}
 		s.toDark = targetDark
+		c.AnimationFrame()
 		return s.fromDark
 
 	case themeSweepRunning:
@@ -449,6 +453,7 @@ func (s *themeSweepState) prepare(c *ui.Context, targetDark bool) (visualDark bo
 			s.fromDark = s.toDark
 			s.toDark = targetDark
 			s.phase = themeSweepCapture
+			c.AnimationFrame()
 			return s.fromDark
 		}
 		return s.toDark
@@ -571,6 +576,9 @@ func (fx *themeSweepCaptureEffect) PaintEffect(p *ui.Painter, box ui.Rect, conte
 	// Paint the departing frame intact on the capture frame so there is zero
 	// visual flash before the sweep begins on the next frame.
 	p.ImageRegion(content, src, box, ui.ImageOptions{})
+	if s.phase != themeSweepCapture {
+		return
+	}
 
 	pw := max(int(math.Ceil(float64(box.W*scale))), 1)
 	ph := max(int(math.Ceil(float64(box.H*scale))), 1)
@@ -595,5 +603,4 @@ func (fx *themeSweepCaptureEffect) PaintEffect(p *ui.Painter, box ui.Rect, conte
 	s.startTime = p.Now()
 	s.hasFrozenSweep = false
 	s.phase = themeSweepRunning
-	p.AnimationFrame()
 }

@@ -261,3 +261,45 @@ func TestThemeSweepResizeCancelsCleanly(t *testing.T) {
 		t.Fatalf("expected resize during sweep to cancel cleanly, got phase=%d", wb.themeSweep.phase)
 	}
 }
+
+// Capture phase requests a full view rebuild so clicking the Focus page theme toggle starts sweeping on the very next frame without waiting for extra input.
+func TestThemeSweepCaptureSchedulesRebuildWithoutPointerActivity(t *testing.T) {
+	dark := false
+	var sweep themeSweepState
+	sweep.duration = 64 * time.Millisecond
+	sweep.randIntN = func(int) int { return int(themeSweepFromLeft) }
+	sweep.randFloat = func() float32 { return 0.2 }
+
+	lastVisualDark := false
+	tt := ui.NewTester(func(c *ui.Context) {
+		visualDark := sweep.prepare(c, dark)
+		lastVisualDark = visualDark
+		bg := pick(visualDark, darkTokens.BgLayout, lightTokens.BgLayout)
+		root := ui.Box(c).Fill().Background(bg)
+		sweep.attachCapture(root)
+		root.Children(func() {
+			sweep.renderOverlay(c)
+		})
+	}, 96, 64)
+	tt.SetPreferences(ui.Preferences{})
+	tt.Frame()
+
+	dark = true
+	tt.Frame()
+	if sweep.phase != themeSweepRunning {
+		t.Fatalf("expected sweep running immediately after capture, got phase=%d", sweep.phase)
+	}
+	if !lastVisualDark {
+		t.Fatalf("expected View to have rebuilt into the new dark theme right after capture")
+	}
+	if !tt.FramePending() {
+		t.Fatalf("expected running sweep to keep requesting animation frames")
+	}
+	tt.Advance(80 * time.Millisecond)
+	if sweep.phase != themeSweepIdle {
+		t.Fatalf("expected sweep to settle to idle, got phase=%d", sweep.phase)
+	}
+	if tt.FramePending() {
+		t.Fatalf("expected settled sweep to stop requesting frames")
+	}
+}
