@@ -275,6 +275,7 @@ type Workbench struct {
 
 	themeSetting, backupDirInput                 string
 	themeSegmentIdx                              int
+	themeSweep                                   themeSweepState
 	backupEnabled, backupHistoryExpanded         bool
 	backupIntervalSelect, backupKeepSelect       string
 	backupStatus                                 backup.AutoStatus
@@ -1776,11 +1777,15 @@ func (w *Workbench) TriggerRestoreBackup() {
 }
 
 func (w *Workbench) View(c *ui.Context) {
-	if w.themeSetting == ThemeLight || w.themeSetting == ThemeDark {
-		c.SetTheme(pick(w.themeSetting == ThemeLight, uiLightTheme, uiDarkTheme))
-	} else {
-		applyUITheme(c)
+	targetDark := c.Theme().Dark
+	switch w.themeSetting {
+	case ThemeLight:
+		targetDark = false
+	case ThemeDark:
+		targetDark = true
 	}
+	visualDark := w.themeSweep.prepare(c, targetDark)
+	c.SetTheme(pick(visualDark, uiDarkTheme, uiLightTheme))
 	tk := tokensOf(c)
 	onCmd := func(key ui.Key, fn func()) {
 		c.OnWindowShortcut(ui.Cmd, key, func() {
@@ -1808,6 +1813,7 @@ func (w *Workbench) View(c *ui.Context) {
 	underBar := scrollsUnderTopbar(w.navPage) && !w.hasSettingErrors()
 	w.contentTopInset = pick(underBar, topHeight, 0)
 	root := ui.Box(c).Fill().Background(tk.BgLayout).TextColor(tk.Text).FontSize(tk.FontSize)
+	w.themeSweep.attachCapture(root)
 	w.taskFlight.seen = false
 	w.taskFlight.update(c, root, "task-detail", w.detailModalOpen(), pick(w.taskFlight.keyboard, 260*time.Millisecond, 350*time.Millisecond))
 	root.ObserveInput(func(e ui.InputEvent) {
@@ -1852,6 +1858,7 @@ func (w *Workbench) View(c *ui.Context) {
 			ui.Box(c.Key("topbar-scroll-edge")).Absolute().Top(0).Left(0).Right(0).Height(topHeight + 10).PassThrough().Material(glassScrollEdge(tk))
 		}
 		w.renderTopbar(c, tk)
+		w.themeSweep.renderOverlay(c)
 	})
 	w.renderProjectModal(c, tk)
 	w.renderTaskCreateModal(c, tk)
