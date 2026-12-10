@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"aion/backend/model"
 
@@ -116,15 +117,22 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 		uiClickBtn(c, "+ 新建任务", buttonProps{Size: sizeSmall}, func() { w.OpenCreateTaskModal(model.Planned) })
 	}).Padding(12, 48, 16, 48)
 
-	ui.Row(c.Key("board-lanes-"+p.ID)).Grow(1).Basis(0).MinWidth(0).Padding(0, 48, 36, 48).Gap(24).AlignItems(ui.Stretch).AlignSelf(ui.Stretch).Children(func() {
+	lanes := ui.Row(c.Key("board-lanes-"+p.ID)).Grow(1).Basis(0).MinWidth(0).Padding(0, 48, 36, 48).Gap(24).AlignItems(ui.Stretch).AlignSelf(ui.Stretch)
+	motion := ui.Local(lanes, "board-motion", func() boardMotion { return boardMotion{} })
+	// All three columns read the same snapshot, including the frame in which
+	// a quick action changes a later column before it has been built.
+	columns := w.filteredByStatus
+	motion.keyboard = *observeMotionInput(c, lanes)
+	motion.begin(columns)
+	lanes.Children(func() {
 		for _, col := range []boardColumnSpec{{model.Planned, "计划"}, {model.InProgress, "进行中"}, {model.Done, "已完成"}} {
-			w.renderBoardColumn(c.Key(string(col.Status)), tk, col)
+			w.renderBoardColumn(c.Key(string(col.Status)), tk, col, columns[columnOrder(col.Status)], motion)
 		}
 	})
+	motion.finish(c)
 }
 
-func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColumnSpec) {
-	tasks := w.tasksInColumn(col.Status)
+func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColumnSpec, tasks []model.Task, motion *boardMotion) {
 	colBox := ui.Column(c).Grow(1).Basis(0).MinWidth(200).AlignSelf(ui.Stretch).Radius(24).Background(tk.FillTertiary).Padding(16, 12).Label("看板列 " + col.Title)
 	if payload, over := ui.DragOver[DragTaskPayload](colBox); over && payload.FromStatus != col.Status {
 		colBox.Background(tk.Fill)
@@ -144,9 +152,11 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 		scrollBox := ui.Scroll(c.Key("col-scroll-" + w.activeProjectID + "-" + string(col.Status))).Grow(1).Basis(0).AlignSelf(ui.Stretch)
 		cardEls := make([]ui.Element, len(tasks))
 		scrollBox.Children(func() {
-			uiCol(c.Key("col-cards-"+w.activeProjectID+"-"+string(col.Status)), 16, func() {
+			ui.Grid(c.Key("col-cards-"+w.activeProjectID+"-"+string(col.Status))).Columns(1).Gap(16).AlignSelf(ui.Stretch).Children(func() {
 				for idx, task := range tasks {
-					cardEls[idx] = w.renderTaskCard(c.Key(task.ID), tk, task, idx, len(tasks))
+					card := w.renderTaskCard(c.Key(task.ID), tk, task, idx, len(tasks)).ColumnStart(1).RowStart(idx + 1)
+					cardEls[idx] = card
+					motion.present(c, card, task, idx, tk.Dark, w.selectedTaskID == task.ID)
 				}
 			}).Padding(8, 0)
 		})
@@ -190,6 +200,122 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 			}
 		})
 	})
+}
+
+// The layout slots survive a drag. The id of a presentation changes on drop
+// so a same-column drop can also take over from the pointer's last position.
+type boardCardMatch struct{ project, task string }
+type boardCardKey struct {
+	task    string
+	preview bool
+}
+type boardMotion struct {
+	columns                         [3][]model.Task
+	locations                       map[string]model.Status
+	previous                        map[string]model.Status
+	changed                         bool
+	press, offset                   ui.Point
+	dragID                          string
+	dragging, wasDragging, keyboard bool
+}
+
+func (m *boardMotion) begin(cols [3][]model.Task) {
+	m.wasDragging, m.dragging = m.dragging, false
+	m.previous = m.locations
+	changed := m.locations == nil
+	for i := range cols {
+		changed = changed || len(cols[i]) != len(m.columns[i]) || len(cols[i]) > 0 && &cols[i][0] != &m.columns[i][0]
+	}
+	m.changed = changed
+	if changed {
+		m.columns = cols
+		m.locations = make(map[string]model.Status)
+		for _, tasks := range cols {
+			for _, task := range tasks {
+				m.locations[task.ID] = task.Status
+			}
+		}
+	}
+}
+
+func (m *boardMotion) finish(c *ui.Context) {
+	if m.wasDragging && !m.dragging {
+		// Keep the preview identity for the hand-off frame only.
+		c.Invalidate()
+	} else if !m.dragging {
+		m.dragID = ""
+	}
+}
+
+type boardPresentation struct {
+	motionLayer
+	dark, selected, hovered, focused bool
+	width, height                    float32
+}
+
+func (m *boardMotion) present(c *ui.Context, card ui.Element, task model.Task, index int, dark, selected bool) {
+	card.ObserveInput(func(e ui.InputEvent) {
+		if e.Kind == ui.InputPointerDown && e.Button == 0 {
+			m.press = ui.Point{X: e.X, Y: e.Y}
+		}
+	})
+	dragging := card.Dragging()
+	if dragging {
+		x, y, _ := card.PointerPosition()
+		m.dragID, m.dragging = task.ID, true
+		m.offset = ui.Point{X: x - m.press.X, Y: y - m.press.Y}
+	}
+	preview := dragging || m.wasDragging && m.dragID == task.ID
+	v := motionDecoration(c.Key(boardCardKey{task.ID, preview})).ColumnStart(1).RowStart(index + 1).AlignSelf(ui.Stretch)
+	layer := ui.Local(card, "card-layer", func() boardPresentation { return boardPresentation{} })
+	duration := pick(m.keyboard, 165*time.Millisecond, 220*time.Millisecond)
+	tr := ui.ElementTransition{Position: true, Duration: duration, Ease: ui.EaseInOut,
+		Enter: &ui.Motion{Collapse: true}, Exit: &ui.Motion{Collapse: true}, ExitDuration: duration * 3 / 10}
+	prev, existed := m.previous[task.ID]
+	if !existed {
+		tr.Ease = arrivingEase
+	}
+	if existed && prev != task.Status || m.dragID == task.ID && !preview && v.LayoutBounds().W == 0 {
+		tr.Duration, tr.Ease, tr.Fly, tr.Enter = pick(m.keyboard, 210*time.Millisecond, 290*time.Millisecond), continuityEase, true, nil
+	}
+	if c.Preferences().ReduceMotion {
+		tr = fadeTransition()
+	} else {
+		tr.Match, tr.Fly, tr.ScaleContent = boardCardMatch{task.ProjectID, task.ID}, true, true
+	}
+	if preview {
+		// MyGo paints its own drag image. Register that image's geometry as
+		// the source of the drop, without painting another moving card.
+		v.Left(m.offset.X).Top(m.offset.Y)
+		tr.Duration, tr.Position, tr.Colors, tr.Fly, tr.Enter, tr.Exit = -1, false, true, false, nil, nil
+	}
+	v.Transition(tr)
+	// At rest paint the controls directly. Refresh the presentation when the
+	// model or its appearance changes, so a disappearing card can leave with
+	// its last image even though its input tree is already gone.
+	b := card.LayoutBounds()
+	hovered, focused := card.Hovered(), card.FocusVisible()
+	refresh := m.changed || layer.width != b.W || layer.height != b.H ||
+		layer.dark != dark || layer.selected != selected || layer.hovered != hovered || layer.focused != focused
+	layer.width, layer.height, layer.dark, layer.selected, layer.hovered, layer.focused = b.W, b.H, dark, selected, hovered, focused
+	moving := v.Transitioning()
+	project := !dragging && (refresh || moving || preview)
+	if project {
+		card.Effect(&layer.motionLayer)
+		c.AnimationFrame()
+	}
+	v.Draw(func(p *ui.Painter, r ui.Rect) {
+		if m.dragging && m.dragID == task.ID {
+			return
+		}
+		// MyGo uses this same drawing for an inert exit or flight source.
+		if col, ok := m.locations[task.ID]; project || !ok || col != task.Status {
+			layer.draw(p, r)
+		}
+	})
+	if moving {
+		v.ZIndex(1)
+	}
 }
 
 func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, indexInCol, colCount int) ui.Element {
