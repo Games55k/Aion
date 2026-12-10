@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"aion/backend/jobapplications"
@@ -154,7 +153,8 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Padding(40, 48, 56, 48).Gap(64).WidthPercent(100).MaxWidth(1200).AlignItems(ui.Start).Children(func() {
 				if showProjects {
-					ui.Column(c.Key("focus-tasks-card")).Grow(1).Basis(0).MinWidth(0).Gap(20).Children(func() {
+					taskCol := ui.Column(c.Key("focus-tasks-card")).Grow(1).Basis(0).MinWidth(0).Gap(20)
+					taskCol.Children(func() {
 						uiRowBetween(c, 12, func() {
 							uiH2(c, tk, "今天")
 							uiRow(c.Key("focus-today-metrics"), 16, func() {
@@ -162,17 +162,15 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 								ui.Text(c, fmt.Sprintf("%d%%", pct)).Font("monospace").FontFeatures("tnum").FontSize(16).FontWeight(600).TextColor(tk.Primary).SingleLine()
 							})
 						}).PaddingX(16)
-						uiRow(c.Key("focus-filters"), 4, func() {
-							for _, f := range []struct {
-								key, label string
-								count      int
-							}{{"", "待推进", len(fc.summary.Items)}, {"in_progress", "进行中", fc.summary.InProgressCnt}, {"all", "全部未完成", len(fc.unfinishedTasks)}, {"done", "已完成", done}} {
-								if uiCountTab(c, tk, "focus-f-"+f.label, f.label, "聚焦筛选 "+f.label, strconv.Itoa(f.count), w.focusFilter == f.key, 30, 10, 600) {
-									w.focusFilter = f.key
-								}
-							}
-						}).PaddingX(6)
-						uiCol(c.Key("focus-stream-"+w.focusFilter), 0, func() {
+						filter := w.focusFilter
+						index := uiCountTabs(c, tk, ui.Row(c.Key("focus-filters")).PaddingX(6), []countTab{
+							{"", "待推进", "聚焦筛选 待推进", len(fc.summary.Items)},
+							{"in_progress", "进行中", "聚焦筛选 进行中", fc.summary.InProgressCnt},
+							{"all", "全部未完成", "聚焦筛选 全部未完成", len(fc.unfinishedTasks)},
+							{"done", "已完成", "聚焦筛选 已完成", done},
+						}, filter, 30, 10, 600, w.navigationKeyboard, func(key string) { w.focusFilter = key })
+						pane := ui.Column(c.Key("focus-stream-" + filter)).AlignSelf(ui.Stretch)
+						tabPane(c, taskCol, pane, index, w.navigationKeyboard).Children(func() {
 							if len(display) == 0 {
 								ui.Column(c).Padding(48, 0).AlignItems(ui.Start).Children(func() { ui.Text(c, "暂无待推进任务").FontSize(16).TextColor(tk.TextSecondary) })
 								return

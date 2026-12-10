@@ -2,7 +2,6 @@ package frontend
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -86,20 +85,18 @@ func briefSingleLineSummary(app model.JobApplication) string {
 }
 
 func (w *Workbench) renderJobApplicationsView(c *ui.Context, tk *uiTokens) {
-	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(tk.BgLayout).Children(func() {
+	host := ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(tk.BgLayout)
+	page := w.navPage
+	index := 0
+	host.Children(func() {
 		uiCol(c, 20, func() {
 			uiRowBetween(c, 16, func() {
-				uiRow(c.Key("job-view-tabs"), 4, func() {
-					for _, v := range []struct {
-						page  NavPage
-						label string
-						count int
-					}{{NavJobAll, "全部投递", w.jobStats.Total}, {NavJobActive, "进行中", w.jobStats.Active}, {NavJobOffer, "已获 Offer", w.jobStats.Offered}, {NavJobClosed, "已结束", w.jobStats.Closed}} {
-						if uiCountTab(c, tk, "job-tab-"+string(v.page), v.label, v.label, strconv.Itoa(v.count), w.navPage == v.page, 32, 12, 700) {
-							w.NavigateTo(v.page)
-						}
-					}
-				})
+				index = uiCountTabs(c, tk, ui.Row(c.Key("job-view-tabs")), []countTab{
+					{string(NavJobAll), "全部投递", "全部投递", w.jobStats.Total},
+					{string(NavJobActive), "进行中", "进行中", w.jobStats.Active},
+					{string(NavJobOffer), "已获 Offer", "已获 Offer", w.jobStats.Offered},
+					{string(NavJobClosed), "已结束", "已结束", w.jobStats.Closed},
+				}, string(page), 32, 12, 700, w.navigationKeyboard, func(key string) { w.NavigateTo(NavPage(key)) })
 				uiRow(c.Key("job-topbar-metrics"), 16, func() {
 					if w.jobStats.Total > 0 {
 						ui.Text(c, fmt.Sprintf("%.1f%% Offer", float32(w.jobStats.Offered)*100/float32(w.jobStats.Total))).Font("monospace").FontFeatures("tnum").FontSize(14).FontWeight(600).TextColor(tk.Primary).SingleLine()
@@ -109,7 +106,8 @@ func (w *Workbench) renderJobApplicationsView(c *ui.Context, tk *uiTokens) {
 			}).Wrap()
 			w.renderJobFilterBar(c, tk)
 		}).Padding(24, 48, 20, 48)
-		uiCol(c.Key("job-view-content-"+string(w.navPage)), 16, func() {
+		pane := ui.Column(c.Key("job-view-content-" + string(page))).Gap(16).AlignSelf(ui.Stretch)
+		tabPane(c, host, pane, index, w.navigationKeyboard).Children(func() {
 			if len(w.filteredJobApps) == 0 {
 				w.renderJobEmptyState(c)
 				return

@@ -141,6 +141,7 @@ var (
 
 // liquidSelection is where a liquid selection is going.
 type liquidSelection struct {
+	window ui.Point
 	x      float32 // the x of the item it goes to
 	right  bool    // whether it last moved right
 	landed bool    // whether it has reached that item since it left
@@ -159,6 +160,14 @@ func uiGlassSelection(c *ui.Context, sel ui.Rect, pressed bool) {
 	tk := tokensOf(c)
 	ind := ui.Box(c.Key("liquid-selection")).Absolute().PassThrough()
 	st := ui.Local(ind, "liquid", func() liquidSelection { return liquidSelection{} })
+	width, height := c.Size()
+	window := ui.Point{X: width, Y: height}
+	if st.window != window {
+		st.window = window
+		ind.Jump("l", sel.X)
+		ind.Jump("r", sel.X+sel.W)
+		ind.Jump("lift", 0)
+	}
 	if sel.X != st.x {
 		// The edge the selection moves towards leads.
 		if st.x != 0 {
@@ -292,4 +301,63 @@ func uiBouncyGlass(c *ui.Context, e ui.Element, m ui.Material, hovered, held boo
 			Shadow(0, 1.5+1.5*p, 5+4*p, 0, ui.RGBA(0, 0, 0, 0.066+0.054*p))
 		content()
 	})
+}
+
+type countSelection struct {
+	fromWidth, fromCenter, shownWidth, shownCenter float32
+	target                                         ui.Rect
+	window                                         ui.Point
+	index                                          int
+	right                                          bool
+	travel                                         float32
+	duration                                       time.Duration
+}
+
+var selectionTrailEase = ui.CubicBezier(.5, .1, .25, 1)
+
+func countTabSelection(c *ui.Context, tk *uiTokens, target ui.Rect, index int, keyboard bool) {
+	pill := motionDecoration(c.Key("count-selection")).Absolute().ZIndex(-1).Radius(40).Background(tk.FillTertiary)
+	st := ui.Local(pill, "selection", func() countSelection { return countSelection{index: index} })
+	w, h := c.Size()
+	window := ui.Point{X: w, Y: h}
+	changed := index != st.index
+	if changed {
+		center := target.X + target.W/2
+		st.fromWidth, st.fromCenter = st.shownWidth, st.shownCenter
+		st.index, st.right, st.travel = index, center > st.fromCenter, max(1, abs32(center-st.fromCenter))
+		st.duration = pick(keyboard, 200*time.Millisecond, 280*time.Millisecond)
+	}
+	if c.Preferences().ReduceMotion {
+		if changed {
+			pill.Jump("selection-opacity", 0)
+		}
+		pill.Opacity(pill.AnimateTo("selection-opacity", 1, reducedFade))
+	}
+	l, r := target.X, target.X+target.W
+	// A different window or changed counters can give the same selection a
+	// new box. Only choosing a different tab starts a flight.
+	if st.target.W == 0 || window != st.window || c.Preferences().ReduceMotion ||
+		!changed && target != st.target && pill.Settled("lead-left") && pill.Settled("lead-right") {
+		pill.Jump("lead-left", l)
+		pill.Jump("lead-right", r)
+	}
+	if st.duration > 0 {
+		lead := ui.Animation{Duration: st.duration, Ease: continuityEase}
+		trail := ui.Animation{Duration: st.duration, Ease: selectionTrailEase}
+		l = pill.AnimateTo("lead-left", l, pick(st.right, trail, lead))
+		r = pill.AnimateTo("lead-right", r, pick(st.right, lead, trail))
+	}
+	st.target, st.window = target, window
+	width := max(1, r-l)
+	st.shownWidth, st.shownCenter = width, (l+r)/2
+	// A change in label width is part of the destination geometry. Only
+	// the extra width between the travelling edges compresses the pill.
+	progress := min(1, abs32(st.shownCenter-st.fromCenter)/max(1, st.travel))
+	restWidth := st.fromWidth + (target.W-st.fromWidth)*progress
+	stretch := min(1, max(0, width-restWidth)/max(1, .4*st.travel))
+	if st.travel == 0 || width == target.W && l == target.X {
+		stretch = 0
+	}
+	pill.Left(target.X).Top(target.Y).Size(target.W, target.H).TransformOrigin(0, .5).
+		Transform(ui.Scaling(width/target.W, 1-.15*stretch).Then(ui.Translation(l-target.X, 0)))
 }

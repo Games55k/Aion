@@ -1,6 +1,9 @@
 package frontend
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/ui"
+	"strconv"
+)
 
 func uiTooltip(_ *ui.Context, anchor ui.Element, text string) ui.Element {
 	if text != "" {
@@ -238,8 +241,22 @@ func uiRow(c *ui.Context, gap float32, fn func()) ui.Element {
 	return ui.Row(c).Gap(gap).AlignItems(ui.Center).Children(fn)
 }
 
+func moduleFocusRequest(c *ui.Context) *bool {
+	return ui.Local(c.Root(), "module-landing-focus", func() bool { return false })
+}
+
+func takeModuleFocus(c *ui.Context, el ui.Element) {
+	request := moduleFocusRequest(c)
+	if *request {
+		el.Focus(ui.FocusOptions{PreventScroll: true})
+		*request = false
+	}
+}
+
 func uiH2(c *ui.Context, tk *uiTokens, s string) ui.Element {
-	return ui.Text(c, s).FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine()
+	heading := ui.Text(c, s).FontSize(18).FontWeight(700).TextColor(tk.Text).SingleLine().Role(ui.RoleHeading).Level(2).TabStop(false).FocusRing(false)
+	takeModuleFocus(c, heading)
+	return heading
 }
 
 func uiField(c *ui.Context, tk *uiTokens, label string, body func()) {
@@ -299,14 +316,42 @@ func uiBusyBanner(c *ui.Context, tk *uiTokens, key string, w *Workbench, fs floa
 	}).Padding(12, 16).Radius(12).Background(tk.PrimaryBg)
 }
 
-func uiCountTab(c *ui.Context, tk *uiTokens, key, label, a11y, count string, active bool, h, px float32, activeWeight int) bool {
-	btn := ui.ButtonBase(c.Key(key)).Height(h).Padding(4, px).Gap(6).Radius(40).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(a11y)
-	if active {
-		btn.Background(tk.FillTertiary)
-	}
-	btn.TextColor(pick(active || btn.Hovered(), tk.Text, tk.TextSecondary)).FontWeight(pick(active, activeWeight, 500)).Children(func() {
-		ui.Text(c, label).FontSize(14).SingleLine()
-		ui.Text(c, count).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
+type countTab struct {
+	key, label, name string
+	count            int
+}
+
+// The row owns one selection. Buttons keep their original layout and focus
+// order even while the two edges of the selection are travelling.
+func uiCountTabs(c *ui.Context, tk *uiTokens, track ui.Element, tabs []countTab, selected string, h, px float32, weight int, keyboard bool, choose func(string)) int {
+	index := 0
+	base := track.LayoutBounds()
+	var sel ui.Rect
+	track.Gap(4).AlignItems(ui.Center).Children(func() {
+		for i, tab := range tabs {
+			active := tab.key == selected
+			btn := ui.ButtonBase(c.Key(tab.key)).Height(h).Padding(4, px).Gap(6).Radius(40).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tab.name)
+			if active {
+				takeModuleFocus(c, btn)
+				index = i
+				if b := btn.LayoutBounds(); b.W > 0 && base.W > 0 {
+					sel = ui.Rect{X: b.X - base.X, Y: b.Y - base.Y, W: b.W, H: b.H}
+				} else {
+					btn.Background(tk.FillTertiary)
+					c.Invalidate()
+				}
+			}
+			btn.TextColor(pick(active || btn.Hovered(), tk.Text, tk.TextSecondary)).FontWeight(pick(active, weight, 500)).Children(func() {
+				ui.Text(c, tab.label).FontSize(14).SingleLine()
+				ui.Text(c, strconv.Itoa(tab.count)).Font("monospace").FontSize(14).TextColor(tk.TextSecondary).SingleLine()
+			})
+			if btn.Clicked() {
+				choose(tab.key)
+			}
+		}
+		if sel.W > 0 {
+			countTabSelection(c, tk, sel, index, keyboard)
+		}
 	})
-	return btn.Clicked()
+	return index
 }

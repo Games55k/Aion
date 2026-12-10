@@ -229,6 +229,7 @@ type Workbench struct {
 	taskWG                  sync.WaitGroup
 
 	topMenuOpen, projectsFocusBoard                   bool
+	navigationKeyboard                                bool
 	focusFilter, activeModule, activeProjectID        string
 	modules                                           []backend.ModuleDescriptor
 	hiddenModules                                     map[string]bool
@@ -1779,6 +1780,7 @@ func (w *Workbench) View(c *ui.Context) {
 	onCmd := func(key ui.Key, fn func()) {
 		c.OnWindowShortcut(ui.Cmd, key, func() {
 			if !c.ShortcutRepeated() {
+				w.navigationKeyboard = true
 				fn()
 			}
 		})
@@ -1800,11 +1802,25 @@ func (w *Workbench) View(c *ui.Context) {
 	topHeight := topbarHeight(c)
 	underBar := scrollsUnderTopbar(w.navPage) && !w.hasSettingErrors()
 	w.contentTopInset = pick(underBar, topHeight, 0)
-	ui.Box(c).Fill().Background(tk.BgLayout).TextColor(tk.Text).FontSize(tk.FontSize).Children(func() {
-		ui.Column(c).Fill().PaddingTop(pick(underBar, 0, topHeight)).Children(func() {
+	ui.Box(c).Fill().Background(tk.BgLayout).TextColor(tk.Text).FontSize(tk.FontSize).ObserveInput(func(e ui.InputEvent) {
+		switch e.Kind {
+		case ui.InputKeyDown:
+			w.navigationKeyboard = true
+		case ui.InputPointerDown:
+			w.navigationKeyboard = false
+		}
+	}).Children(func() {
+		host := ui.Column(c).Fill().PaddingTop(pick(underBar, 0, topHeight))
+		host.Children(func() {
 			w.renderSettingErrors(c)
-			ui.Column(c.Key("workspace-tab-" + topNavGroupKey(w.navPage))).Grow(1).Basis(0).MinWidth(0).MinHeight(0).
-				AlignSelf(ui.Stretch).Background(tk.BgLayout).Children(func() {
+			group := topNavGroupKey(w.navPage)
+			lastGroup := ui.Local(host, "last-module", func() string { return group })
+			request := moduleFocusRequest(c)
+			*request = *lastGroup != group && !w.hasOpenModal() && !w.projectsFocusBoard && w.projectsRestoreFocusID == ""
+			*lastGroup = group
+			index := slices.Index([]string{"focus", "projects", "jobs", "settings", "trash"}, group)
+			pane := ui.Column(c.Key("workspace-tab-" + group)).Grow(1).Basis(0).MinWidth(0).MinHeight(0).AlignSelf(ui.Stretch).Background(tk.BgLayout)
+			tabPane(c, host, pane, index, w.navigationKeyboard).Children(func() {
 				switch w.navPage {
 				case NavFocus:
 					w.renderFocusView(c, tk)
@@ -1822,6 +1838,7 @@ func (w *Workbench) View(c *ui.Context) {
 					w.renderProjectsView(c, tk, false)
 				}
 			})
+			*request = false
 		})
 		if underBar {
 			ui.Box(c.Key("topbar-scroll-edge")).Absolute().Top(0).Left(0).Right(0).Height(topHeight + 10).PassThrough().Material(glassScrollEdge(tk))

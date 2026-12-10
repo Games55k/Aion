@@ -187,3 +187,66 @@ func slidingHighlight(c *ui.Context, list, row ui.Element, color ui.Color, radiu
 			Transition(ui.ElementTransition{Colors: true, Duration: 160 * time.Millisecond, Ease: ui.EaseInOut, Match: rowHighlightMatch(list.ID()), ScaleContent: true})
 	})
 }
+
+type paneSlide float32
+
+func (paneSlide) EffectMargin() ui.Point { return ui.Point{} }
+func (dx paneSlide) PaintEffect(p *ui.Painter, r ui.Rect, bitmap *ui.Bitmap, inset ui.Point) {
+	layer := motionLayer{}
+	layer.PaintEffect(p, r, bitmap, inset)
+	p.Clip(r, 0, func() {
+		r.X += float32(dx)
+		layer.draw(p, r)
+	})
+}
+
+type paneExit struct {
+	offset float32
+	until  time.Time
+}
+
+type paneSelection struct {
+	offset       float32
+	exitDuration time.Duration
+	exits        map[int]paneExit
+	index        int
+	window       ui.Point
+}
+
+// Animate only the keyed content inside its existing column. Exit retains
+// the old pixels without retaining controls. The incoming page can receive
+// input at its final position even during the delayed reveal.
+func tabPane(c *ui.Context, host, pane ui.Element, index int, keyboard bool) ui.Element {
+	w, h := c.Size()
+	window := ui.Point{X: w, Y: h}
+	st := ui.Local(host, "pane-selection", func() paneSelection { return paneSelection{index: index, window: window} })
+	duration := pick(keyboard, 200*time.Millisecond, 280*time.Millisecond)
+	changed := index != st.index
+	if changed && window == st.window && !c.Preferences().ReduceMotion {
+		if st.exits == nil {
+			st.exits = make(map[int]paneExit)
+		}
+		st.exits[st.index] = paneExit{st.offset, c.Now().Add(st.exitDuration)}
+		start := pick(index > st.index, float32(20), -20)
+		// A quick return can reclaim an outgoing, still-visible pane.
+		if old := st.exits[index]; c.Now().Before(old.until) {
+			start = old.offset
+		}
+		pane.Jump("pane-offset", start)
+	}
+	if window != st.window {
+		pane.Jump("pane-offset", 0)
+	}
+	st.index, st.window, st.exitDuration = index, window, duration*3/10
+	if c.Preferences().ReduceMotion {
+		return pane.Transition(fadeTransition())
+	}
+	dx := pane.AnimateTo("pane-offset", 0, ui.Animation{Duration: duration, Ease: continuityEase})
+	st.offset = dx
+	if dx != 0 {
+		pane.Effect(paneSlide(dx))
+	}
+	return pane.Transition(ui.ElementTransition{Colors: true,
+		Animation: &ui.Animation{Duration: duration / 2, Delay: duration / 2, Ease: continuityEase, NonMotion: true},
+		Enter:     &ui.Motion{}, Exit: &ui.Motion{}, ExitDuration: duration * 3 / 10, ExitDelay: -1})
+}
