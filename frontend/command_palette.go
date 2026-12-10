@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"aion/backend/model"
 	"aion/backend/projects"
@@ -171,97 +172,199 @@ func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
 }
 
 func (w *Workbench) executePaletteItem(it paletteItem) {
+	if !w.cmdPaletteOpen {
+		return
+	}
 	w.cmdPaletteOpen, w.cmdPaletteNeedFocus, w.cmdPaletteRestoreFocus = false, false, false
 	if it.Run != nil {
 		it.Run()
 	}
 }
 
-func (w *Workbench) renderCommandPaletteModal(c *ui.Context, tk *uiTokens) {
-	wasOpen := w.cmdPaletteOpen
-	ui.DialogBase(c.Key("command-palette"), &w.cmdPaletteOpen, func(backdrop, panel ui.Element) {
-		items := w.buildCommandPaletteItems(w.cmdPaletteQuery)
-		if len(items) == 0 {
-			w.cmdPaletteIndex = 0
-		} else {
-			w.cmdPaletteIndex = min(max(w.cmdPaletteIndex, 0), len(items)-1)
-		}
-		switch {
-		case panel.OverlayShortcut(0, ui.KeyEscape):
-			w.CloseCommandPalette()
-		case panel.OverlayShortcut(0, ui.KeyDown) && len(items) > 0:
-			w.cmdPaletteIndex = (w.cmdPaletteIndex + 1) % len(items)
-		case panel.OverlayShortcut(0, ui.KeyUp) && len(items) > 0:
-			w.cmdPaletteIndex = (w.cmdPaletteIndex - 1 + len(items)) % len(items)
-		case panel.OverlayShortcut(0, ui.KeyEnter) && len(items) > 0:
-			w.executePaletteItem(items[w.cmdPaletteIndex])
-		}
+type paletteFlight struct {
+	modalMotion
+	steps                  int
+	stepQuery              string
+	anchor, panelLocal     ui.Rect
+	panel, icon            motionLayer
+	fromKeyboard, executed bool
+	refresh                int
+	lastQuery              string
+	lastIndex              int
+	scroll                 ui.ScrollState
+	capturedScroll         float32
+	pointer                ui.Point
+	havePointer            bool
+}
 
-		backdrop.Padding(72, 16, 32, 16).AlignItems(ui.Center).Justify(ui.Start).Background(tk.BgContainer.Alpha(0.45))
+func commandPaletteFlight(c *ui.Context) *paletteFlight {
+	return ui.Local(c.Root(), "command-palette-motion", func() paletteFlight { return paletteFlight{} })
+}
+
+func (f *paletteFlight) paint(p *ui.Painter, tk *uiTokens) {
+	end := f.panel.bounds
+	if end.W <= 0 || end.H <= 0 {
+		return
+	}
+	start := f.anchor
+	keyboard := f.fromKeyboard || start.W == 0
+	if keyboard {
+		start = ui.Rect{X: end.X + .02*end.W, Y: end.Y - 8, W: end.W * .96, H: end.H * .96}
+	}
+	pos, alpha := f.position, float32(1)
+	if f.reduced {
+		pos, alpha = 1, f.phase
+	}
+	box := mixRect(start, end, pos)
+	radius := 16 + 8*pos
+	paintModalSurface(p, tk, box, radius, pos, alpha)
+	p.Clip(box, radius, func() {
+		content := end
+		content.X, content.Y = box.X, box.Y
+		f.panel.drawAlpha(p, content, f.incoming)
+		dest := f.icon.bounds
+		dest.X += end.X - f.panelLocal.X
+		dest.Y += end.Y - f.panelLocal.Y
+		source := dest
+		if keyboard {
+			source.X += start.X - end.X
+			source.Y += start.Y - end.Y
+		} else {
+			source.X = start.X + (start.W-dest.W)/2
+			source.Y = start.Y + (start.H-dest.H)/2
+		}
+		f.icon.drawAlpha(p, mixRect(source, dest, pos), alpha)
+	})
+}
+
+type paletteRows struct {
+	query         string
+	visible, next map[string]int
+}
+type paletteRowLayer struct {
+	motionLayer
+	selected bool
+}
+
+// The button and its pass-through presentation share a grid cell. Only
+// the presentation changes position when filtering reorders the cells.
+func (rows *paletteRows) present(c *ui.Context, btn ui.Element, key string, index int, changed, selected bool) {
+	layer := ui.Local(btn, "result-layer", func() paletteRowLayer { return paletteRowLayer{} })
+	v := motionDecoration(c.Key("presentation-" + key)).ColumnStart(1).RowStart(index).AlignSelf(ui.Stretch)
+	tr := ui.ElementTransition{Position: true, Duration: 200 * time.Millisecond, Ease: ui.EaseInOut, Enter: &ui.Motion{}, Exit: &ui.Motion{}, ExitDuration: 60 * time.Millisecond}
+	if rows.visible[key] == 0 {
+		tr.Ease = arrivingEase
+	}
+	if c.Preferences().ReduceMotion {
+		tr = fadeTransition()
+	}
+	moving := v.Transitioning()
+	v.Transition(tr)
+	project := changed || rows.visible[key] != index || moving || selected != layer.selected
+	layer.selected = selected
+	if project {
+		btn.Effect(&layer.motionLayer)
+		v.ZIndex(1)
+		c.AnimationFrame()
+	}
+	v.Draw(func(p *ui.Painter, box ui.Rect) {
+		if project || rows.visible[key] == 0 {
+			layer.draw(p, box)
+		}
+	})
+}
+
+func (w *Workbench) renderCommandPaletteModal(c *ui.Context, tk *uiTokens) {
+	f := commandPaletteFlight(c)
+	wasOpen := w.cmdPaletteOpen
+	if wasOpen && !f.open {
+		f.fromKeyboard, f.executed = w.cmdPaletteFromKeyboard, false
+	}
+	f.update(c, c.Root(), "palette", wasOpen, pick(f.fromKeyboard, 200*time.Millisecond, 280*time.Millisecond))
+	mask := tk.BgContainer.Alpha(.45)
+	if !wasOpen {
+		w.cmdPaletteFromKeyboard = false
+		if f.moving() && f.panel.bitmap != nil {
+			ui.Overlay(c, func() {
+				motionDecoration(c.Key("palette-exit")).Absolute().Left(0).Right(0).Top(0).Bottom(0).ZIndex(-1).
+					Background(mask.Alpha(f.phase)).Draw(func(p *ui.Painter, _ ui.Rect) { f.paint(p, tk) })
+			})
+		} else if !f.moving() {
+			*f = paletteFlight{modalMotion: f.modalMotion, anchor: f.anchor}
+		}
+		return
+	}
+	ui.DialogBase(c.Key("command-palette"), &w.cmdPaletteOpen, func(backdrop, panel ui.Element) {
+		if panel.OverlayShortcut(ui.Cmd, ui.KeyK) && !c.ShortcutRepeated() {
+			w.CloseCommandPalette()
+		}
+		backdrop.Padding(72, 16, 32, 16).AlignItems(ui.Center).Justify(ui.Start).Background(mask.Alpha(f.phase))
 		tk.Elevate(panel.Width(640).MaxWidthPercent(100).MaxHeight(540).Radius(24).Clip().Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize), boxShadow)
+		backdrop.ObserveInput(func(ui.InputEvent) { f.refresh = 2 })
+		capture := f.moving() || f.refresh > 0 || f.lastQuery != w.cmdPaletteQuery || f.lastIndex != w.cmdPaletteIndex || f.capturedScroll != f.scroll.Y || f.panel.bounds != panel.LayoutBounds()
+		if capture {
+			f.refresh = max(0, f.refresh-1)
+			f.lastQuery, f.lastIndex, f.capturedScroll = w.cmdPaletteQuery, w.cmdPaletteIndex, f.scroll.Y
+			panel.NoShadow().Background(ui.Transparent).Effect(&f.panel).Draw(func(_ *ui.Painter, r ui.Rect) { f.panelLocal = r })
+			backdrop.DrawOver(func(p *ui.Painter, _ ui.Rect) { f.paint(p, tk) })
+			c.AnimationFrame()
+		}
 		panel.Children(func() {
+			submit := false
 			uiRow(c, 12, func() {
-				uiIconBox(c, iconSearch(), tk.TextSecondary)
+				search := uiIconBox(c, iconSearch(), tk.TextSecondary)
+				if capture {
+					search.Effect(&f.icon)
+				}
 				onChange(&w.cmdPaletteQuery, func() {
 					inp := ui.TextInputBase(c.Key("cmd-palette-input"), &w.cmdPaletteQuery).FocusRing(false).Placeholder("搜索项目、任务、投递或命令").Label("全局命令面板搜索").Grow(1).MinWidth(0).FontSize(16).TextColor(tk.Text)
 					if w.cmdPaletteNeedFocus {
 						inp.Focus()
 						w.cmdPaletteNeedFocus = false
 					}
-					if inp.Submitted() && len(items) > 0 {
-						w.executePaletteItem(items[w.cmdPaletteIndex])
-					}
+					inp.OnTextKey(func(k ui.TextKey) bool {
+						if k.Mods != 0 || k.Key != ui.KeyDown && k.Key != ui.KeyUp {
+							return false
+						}
+						query := k.Text()
+						if query != f.stepQuery {
+							f.steps = 0
+						}
+						f.stepQuery = query
+						f.steps += pick(k.Key == ui.KeyDown, 1, -1)
+						return true
+					})
+					submit = inp.Submitted()
 				}, func() { w.cmdPaletteIndex = 0 })
 				uiTag(c, "Esc", tagProps{Size: sizeSmall, Color: tagGray})
 			}).Padding(16, 20).AlignSelf(ui.Stretch)
 
-			ui.Scroll(c.Key("cmd-palette-scroll")).Shrink(1).MaxHeight(400).AlignSelf(ui.Stretch).Children(func() {
-				uiCol(c.Key("cmd-palette-list"), 4, func() {
-					if len(items) == 0 {
-						ui.Column(c.Key("palette-empty")).Padding(40, 16).AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
-							ui.Text(c, "无匹配结果").FontSize(14).FontWeight(500).TextColor(tk.TextSecondary)
-						})
-						return
-					}
-					lastGroup := ""
-					for i, item := range items {
-						if item.Group != lastGroup {
-							lastGroup = item.Group
-							ui.Row(c.Key("grp-"+item.Group)).Padding(pick(i == 0, float32(4), 12), 12, 4, 12).AlignSelf(ui.Stretch).Children(func() {
-								ui.Text(c, item.Group).FontSize(12).FontWeight(600).TextColor(tk.TextSecondary).SingleLine()
-							})
-						}
-						selected := i == w.cmdPaletteIndex
-						btn := ui.ButtonBase(c.Key(item.Key)).Padding(12, 12).Gap(12).Radius(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer).Label("命令面板项 " + item.Title)
-						if selected {
-							btn.Background(tk.FillQuaternary)
-						}
-						btn.Children(func() {
-							uiRow(c, 12, func() {
-								uiIconBox(c, item.Icon, pick(selected, tk.Primary, tk.TextSecondary))
-								uiGrowCol(c, func() {
-									ui.Text(c, item.Title).FontSize(14).FontWeight(500).TextColor(tk.Text).SingleLine()
-									if item.Subtitle != "" {
-										ui.Text(c, item.Subtitle).FontSize(12).TextColor(tk.TextSecondary).SingleLine()
-									}
-								}).Gap(4)
-							}).Grow(1).MinWidth(0)
-							uiRow(c, 8, func() {
-								if item.Badge != "" {
-									uiTag(c, item.Badge, tagProps{Size: sizeSmall, Color: item.BadgeCol})
-								}
-								if item.Shortcut != "" {
-									uiTag(c, item.Shortcut, tagProps{Size: sizeSmall, Color: tagGray})
-								}
-							}).Shrink(0)
-						})
-						if btn.Hovered() && w.cmdPaletteIndex != i {
-							w.cmdPaletteIndex = i
-						}
-						onClick(btn, func() { w.executePaletteItem(item) })
-					}
-				}).Padding(4, 12, 12, 12)
-			})
+			// Read the text input before resolving Enter. A text edit and Return
+			// delivered together must execute the newly filtered result.
+			items := w.buildCommandPaletteItems(w.cmdPaletteQuery)
+			w.cmdPaletteIndex = max(0, min(w.cmdPaletteIndex, len(items)-1))
+			down, up := panel.OverlayShortcut(0, ui.KeyDown), panel.OverlayShortcut(0, ui.KeyUp)
+			steps := pick(f.stepQuery == w.cmdPaletteQuery, f.steps, 0)
+			f.steps = 0
+			if down {
+				steps++
+			}
+			if up {
+				steps--
+			}
+			if n := len(items); n > 0 {
+				w.cmdPaletteIndex = (w.cmdPaletteIndex + steps%n + n) % n
+				if (submit || panel.OverlayShortcut(0, ui.KeyEnter)) && w.cmdPaletteOpen {
+					f.executed = true
+					w.executePaletteItem(items[w.cmdPaletteIndex])
+				}
+			}
+			x, y, _ := panel.PointerPosition()
+			x, y = panel.LocalToWindow(x, y)
+			point := ui.Point{X: x, Y: y}
+			moved := f.havePointer && point != f.pointer && steps == 0
+			f.pointer, f.havePointer = point, true
+			w.renderPaletteResults(c, tk, f, items, moved, steps != 0)
 
 			uiRowBetween(c, 16, func() {
 				ui.Text(c, "↑↓ 选择  ·  ↵ 执行  ·  Esc 关闭").FontSize(12).TextColor(tk.TextSecondary).SingleLine()
@@ -269,7 +372,92 @@ func (w *Workbench) renderCommandPaletteModal(c *ui.Context, tk *uiTokens) {
 			}).Padding(12, 20).Background(tk.FillQuaternary)
 		})
 	})
-	if wasOpen && !w.cmdPaletteOpen && !w.cmdPaletteFromKeyboard {
-		w.cmdPaletteRestoreFocus = true
+	if wasOpen && !w.cmdPaletteOpen {
+		if !f.executed && !f.fromKeyboard {
+			w.cmdPaletteRestoreFocus = true
+		}
+		w.cmdPaletteFromKeyboard = false
+		c.Invalidate()
 	}
+}
+
+func (w *Workbench) renderPaletteResults(c *ui.Context, tk *uiTokens, f *paletteFlight, items []paletteItem, moved, reveal bool) {
+	ui.Scroll(c.Key("cmd-palette-scroll")).TrackScroll(&f.scroll).Shrink(1).MaxHeight(400).AlignSelf(ui.Stretch).Children(func() {
+		grid := ui.Grid(c.Key("cmd-palette-list")).Columns(1).Gap(4).AlignSelf(ui.Stretch)
+		rows := ui.Local(grid, "results", func() paletteRows { return paletteRows{} })
+		changed := rows.visible == nil || rows.query != w.cmdPaletteQuery
+		if rows.next == nil {
+			rows.next = make(map[string]int, len(items))
+		} else {
+			clear(rows.next)
+		}
+		grid.Children(func() {
+			if len(items) == 0 {
+				ui.Column(c.Key("palette-empty")).Padding(40, 16).AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
+					ui.Text(c, "无匹配结果").FontSize(14).FontWeight(500).TextColor(tk.TextSecondary)
+				})
+				return
+			}
+			lastGroup := ""
+			gridRow := 0
+			activeRow := 0
+			for i, item := range items {
+				if item.Group != lastGroup {
+					lastGroup = item.Group
+					gridRow++
+					tr := ui.ElementTransition{Position: true, Duration: 200 * time.Millisecond, Ease: ui.EaseInOut, Exit: &ui.Motion{}, ExitDuration: 60 * time.Millisecond}
+					if c.Preferences().ReduceMotion {
+						tr = fadeTransition()
+					}
+					ui.Row(c.Key("grp-"+item.Group)).ColumnStart(1).RowStart(gridRow).Transition(tr).Padding(pick(i == 0, float32(4), 12), 12, 4, 12).AlignSelf(ui.Stretch).Children(func() {
+						ui.Text(c, item.Group).FontSize(12).FontWeight(600).TextColor(tk.TextSecondary).SingleLine()
+					})
+				}
+				gridRow++
+				btn := ui.ButtonBase(c.Key(item.Key)).RowStart(gridRow).ColumnStart(1).Padding(12, 12).Gap(12).Radius(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer).Label("命令面板项 " + item.Title)
+				if moved && btn.Hovered() && w.cmdPaletteIndex != i {
+					w.cmdPaletteIndex = i
+					c.Invalidate()
+				}
+				selected := w.cmdPaletteIndex == i
+				if selected {
+					activeRow = gridRow
+					if reveal {
+						btn.ScrollIntoView()
+					}
+				}
+				btn.Children(func() {
+					uiRow(c, 12, func() {
+						uiIconBox(c, item.Icon, pick(selected, tk.Primary, tk.TextSecondary))
+						uiGrowCol(c, func() {
+							ui.Text(c, item.Title).FontSize(14).FontWeight(500).TextColor(tk.Text).SingleLine()
+							if item.Subtitle != "" {
+								ui.Text(c, item.Subtitle).FontSize(12).TextColor(tk.TextSecondary).SingleLine()
+							}
+						}).Gap(4)
+					}).Grow(1).MinWidth(0)
+					uiRow(c, 8, func() {
+						if item.Badge != "" {
+							uiTag(c, item.Badge, tagProps{Size: sizeSmall, Color: item.BadgeCol})
+						}
+						if item.Shortcut != "" {
+							uiTag(c, item.Shortcut, tagProps{Size: sizeSmall, Color: tagGray})
+						}
+					}).Shrink(0)
+				})
+				rows.next[item.Key] = gridRow
+				rows.present(c, btn, item.Key, gridRow, changed, selected)
+				onClick(btn, func() {
+					f.executed = true
+					w.executePaletteItem(item)
+				})
+			}
+			if activeRow > 0 {
+				motionDecoration(c.Key("palette-selection")).ColumnStart(1).RowStart(activeRow).AlignSelf(ui.Stretch).ZIndex(-1).Radius(12).Background(tk.FillQuaternary).
+					Transition(ui.ElementTransition{Position: true, Size: true, ScaleContent: true, Duration: 160 * time.Millisecond, Ease: ui.EaseInOut})
+			}
+		}).Padding(4, 12, 12, 12)
+		rows.visible, rows.next = rows.next, rows.visible
+		rows.query = w.cmdPaletteQuery
+	})
 }

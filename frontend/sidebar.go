@@ -40,11 +40,22 @@ func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 func (w *Workbench) renderTopbarTools(c *ui.Context, tk *uiTokens, iconBtn func(key, label, tip string, svg *ui.SVG) ui.Element) {
 	liftGlass(uiRow(c.Key("topbar-tools"), 2, func() {
 		searchBtn := iconBtn("topbar-cmd-palette", "打开全局命令面板", "搜索 ⌘K", iconSearch())
+		f := commandPaletteFlight(c)
+		if f.open && !w.cmdPaletteOpen && !f.executed && !f.fromKeyboard {
+			w.cmdPaletteRestoreFocus = true
+		}
 		if !w.cmdPaletteOpen && w.cmdPaletteRestoreFocus {
 			searchBtn.Focus(ui.FocusOptions{PreventScroll: true})
 			w.cmdPaletteRestoreFocus = false
 		}
-		onClick(searchBtn, w.OpenCommandPalette)
+		f.anchor = searchBtn.Bounds()
+		onClick(searchBtn, func() {
+			w.cmdPaletteFromKeyboard = searchBtn.FocusVisible()
+			w.OpenCommandPalette()
+		})
+		if !f.fromKeyboard && !c.Preferences().ReduceMotion && f.moving() {
+			searchBtn.Opacity(ui.EaseInOut(max(0, (f.phase-.7)/.3)))
+		}
 
 		trashBtn := ui.ButtonBase(c.Key("topbar-trash")).Height(32).MinWidth(32).PaddingX(4).Gap(2).Radius(16).Center().Cursor(ui.CursorPointer).Label("回收站")
 		if w.navPage == NavTrash || trashBtn.Hovered() {
