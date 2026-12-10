@@ -64,3 +64,126 @@ func (l *motionLayer) draw(p *ui.Painter, box ui.Rect) {
 func motionDecoration(c *ui.Context) ui.Element {
 	return ui.Box(c).IgnoreInput(true).PassThrough().AccessHidden(true)
 }
+
+// Paint the live panel around its attachment point without transforming its
+// hit region. MyGo can transform the native Exit since that copy is inert.
+type popupProjection struct {
+	anchor   ui.Rect
+	progress float32
+}
+
+func (popupProjection) EffectMargin() ui.Point { return ui.Point{X: 72, Y: 72} }
+func (fx popupProjection) PaintEffect(p *ui.Painter, box ui.Rect, bitmap *ui.Bitmap, inset ui.Point) {
+	scale := .90 + .10*fx.progress
+	ax := box.X
+	if abs32(box.X+box.W-fx.anchor.X-fx.anchor.W) < abs32(box.X-fx.anchor.X) {
+		ax += box.W
+	}
+	ay, dy := box.Y, -4*(1-fx.progress)
+	if box.Y+box.H/2 < fx.anchor.Y+fx.anchor.H/2 {
+		ay, dy = box.Y+box.H, -dy
+	}
+	layer := motionLayer{}
+	layer.PaintEffect(p, box, bitmap, inset)
+	layer.draw(p, ui.Rect{X: ax + (box.X-ax)*scale, Y: ay + (box.Y-ay)*scale + dy, W: box.W * scale, H: box.H * scale})
+}
+
+type popupMotion struct {
+	open                   bool
+	duration               time.Duration
+	anchor                 ui.Rect
+	phase, position, cover float32
+	window                 ui.Point
+}
+
+func popupAnimation(c *ui.Context, trigger ui.Element, open, atPointer bool) *popupMotion {
+	m := ui.Local(trigger, "popup-motion", func() popupMotion { return popupMotion{} })
+	// Closed triggers are ubiquitous on a board. Allocate channels only for
+	// a trigger which has actually opened its popup.
+	if !open && !m.open && m.phase == 0 {
+		return m
+	}
+	w, h := c.Size()
+	resized := m.window != (ui.Point{}) && m.window != (ui.Point{X: w, Y: h})
+	m.window = ui.Point{X: w, Y: h}
+	if open && !m.open {
+		keyboard := trigger.FocusVisible()
+		m.duration = pick(keyboard, 195*time.Millisecond, 260*time.Millisecond)
+		m.anchor = trigger.Bounds()
+		if atPointer && !keyboard {
+			x, y, _ := trigger.PointerPosition()
+			m.anchor.X, m.anchor.Y = trigger.LocalToWindow(x, y)
+			m.anchor.W, m.anchor.H = 0, 0
+		}
+		if m.phase == 0 {
+			trigger.Jump("popup-phase", 0)
+			trigger.Jump("popup-position", 0)
+		}
+	}
+	m.open = open
+	target := pick(open, float32(1), 0)
+	if resized {
+		m.phase = trigger.Jump("popup-phase", target)
+		m.position = trigger.Jump("popup-position", target)
+		m.cover = trigger.Jump("popup-cover", 1-target)
+		return m
+	}
+	if c.Preferences().ReduceMotion {
+		m.phase = trigger.AnimateTo("popup-phase", target, reducedFade)
+		m.position = trigger.Jump("popup-position", target)
+	} else {
+		m.cover = trigger.AnimateTo("popup-cover", 1-target, ui.Animation{Duration: m.duration * 3 / 10, Ease: ui.EaseInOut, NonMotion: true})
+		m.phase = trigger.AnimateTo("popup-phase", target, ui.Animation{Duration: m.duration, Ease: ui.Linear})
+		m.position = trigger.AnimateTo("popup-position", target, ui.Animation{Duration: m.duration, Ease: continuityEase})
+	}
+	return m
+}
+
+func (m *popupMotion) panel(c *ui.Context, panel ui.Element, radius float32) {
+	if c.Preferences().ReduceMotion {
+		// The native exit starts from the current group opacity. On a quick
+		// reopen the trigger channel still holds the interrupted fade.
+		panel.Opacity(m.phase).Transition(ui.ElementTransition{Colors: true, Duration: -1, Exit: &ui.Motion{}, ExitDuration: reducedFade.Duration})
+		return
+	}
+	if m.position < 1 {
+		panel.Effect(popupProjection{m.anchor, m.position})
+	}
+	surface := tokensOf(c).BgElevated
+	// Exit retains the native panel and this paint callback after the menu
+	// releases focus. Cover outgoing rows before the opaque shell lands.
+	panel.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		if m.cover > 0 {
+			p.Fill(r, surface.Alpha(m.cover), radius)
+		}
+	})
+	scale := .90 + .10*m.position
+	panel.AttachedOrigin().Transition(ui.ElementTransition{Colors: true, Duration: -1, ExitDuration: m.duration, ExitEase: continuityEase,
+		Exit: &ui.Motion{Scale: .90 / scale, Y: -4 * m.position, Opacity: 1, Flip: true}})
+}
+
+func (m *popupMotion) item(c *ui.Context, row ui.Element, index int, opacity float32) {
+	if c.Preferences().ReduceMotion {
+		row.Opacity(opacity)
+		return
+	}
+	stagger := min(time.Duration(min(index, 3))*25*time.Millisecond, m.duration/2-45*time.Millisecond)
+	delay := m.duration/2 + stagger
+	elapsed := time.Duration(float32(m.duration) * m.phase)
+	fade := min(1, max(0, float32(elapsed-delay)/float32(m.duration-delay)))
+	row.Opacity(opacity * ui.EaseInOut(fade))
+}
+
+// Only the selected row owns the painted highlight. Its Match is local to
+// the list and survives a change of row; all option hit regions stay put.
+type rowHighlightMatch uint64
+
+func slidingHighlight(c *ui.Context, list, row ui.Element, color ui.Color, radius float32) {
+	if !row.Valid() {
+		return
+	}
+	row.Children(func() {
+		motionDecoration(c.Key("row-highlight")).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(-1).Radius(radius).Background(color).
+			Transition(ui.ElementTransition{Colors: true, Duration: 160 * time.Millisecond, Ease: ui.EaseInOut, Match: rowHighlightMatch(list.ID()), ScaleContent: true})
+	})
+}

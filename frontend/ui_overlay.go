@@ -37,30 +37,33 @@ func uiContextMenu(c *ui.Context, target ui.Element, p dropdownMenuProps) string
 
 func renderMenuPopup(c *ui.Context, m ui.MenuParts, items []menuItem, topMargin float32) string {
 	tk, chosen := tokensOf(c), ""
+	motion := popupAnimation(c, m.Trigger, m.Open(), topMargin == 0)
 	m.Popup(func(panel ui.Element) {
+		motion.panel(c, panel, tk.BorderRadius)
+		observeMotionInput(c, panel)
+		var highlighted ui.Element
+		var fill ui.Color
 		if topMargin > 0 {
 			panel.Margin(topMargin, 0, 0, 0)
 		}
 		tk.Elevate(panel.Padding(4).Radius(tk.BorderRadius).MinWidth(220).Background(tk.BgElevated), boxShadowSecondary)
 		panel.Children(func() {
+			rowIndex := 0
 			for i, it := range items {
 				if it.Divider {
-					ui.Box(c.Key(i)).Height(1).Margin(4, 0).AlignSelf(ui.Stretch).Background(tk.Border)
+					motion.item(c, ui.Box(c.Key(i)).Height(1).Margin(4, 0).AlignSelf(ui.Stretch).Background(tk.Border), rowIndex, 1)
 					continue
 				}
 				el := m.Item().Disabled(it.Disabled).Padding(6, 12).MinHeight(32).Radius(tk.BorderRadiusSM).AlignSelf(ui.Stretch).FontSize(14)
 				fg, icon := pick(it.Danger, tk.Error, tk.Text), pick(it.Danger, tk.Error, tk.TextSecondary)
-				switch {
-				case it.Disabled:
-					fg, icon = tk.TextDisabled, tk.TextDisabled
-					el.Opacity(0.5)
-				case el.Pressed():
-					el.Background(tk.FillSecondary)
-				case el.Highlighted() && it.Danger:
-					el.Background(tk.ErrorBg)
-				case el.Highlighted():
-					el.Background(tk.FillTertiary)
+				opacity := float32(1)
+				if it.Disabled {
+					fg, icon, opacity = tk.TextDisabled, tk.TextDisabled, .5
+				} else if el.Pressed() || el.Highlighted() {
+					highlighted, fill = el, pick(el.Pressed(), tk.FillSecondary, pick(it.Danger, tk.ErrorBg, tk.FillTertiary))
 				}
+				motion.item(c, el, rowIndex, opacity)
+				rowIndex++
 				el.TextColor(fg).Children(func() {
 					ui.Row(c).Grow(1).Children(func() {
 						if it.Icon != nil {
@@ -76,6 +79,7 @@ func renderMenuPopup(c *ui.Context, m ui.MenuParts, items []menuItem, topMargin 
 					chosen = it.Key
 				}
 			}
+			slidingHighlight(c, panel, highlighted, fill, tk.BorderRadiusSM)
 		})
 	})
 	return chosen
