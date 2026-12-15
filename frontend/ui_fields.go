@@ -119,18 +119,17 @@ func uiSelect(c *ui.Context, selected *string, p selectProps) ui.Element {
 	})
 	motion := popupAnimation(c, tr, sel.Open(), false)
 	sel.Popup(func(panel ui.Element) {
-		motion.panel(c, panel, tk.BorderRadius)
+		motion.panel(c, panel)
 		var highlighted ui.Element
 		tk.Elevate(panel.Margin(4, 0, 0, 0).Radius(tk.BorderRadius).MinWidth(tr.Bounds().W).Clip().Background(tk.BgElevated), boxShadowSecondary)
 		ui.Scroll(c).MaxHeight(384).Padding(4).Children(func() {
-			for i, o := range p.Options {
+			for _, o := range p.Options {
 				item := sel.Item(o.Value).Disabled(o.Disabled).Padding(6, 12).MinHeight(32).Gap(8).AlignItems(ui.Center).Radius(tk.BorderRadiusSM).AlignSelf(ui.Stretch).FontSize(14).TextColor(tk.Text).Cursor(interactiveCursor(o.Disabled))
 				if o.Disabled {
 					item.TextColor(tk.TextDisabled)
 				} else if item.Highlighted() {
 					highlighted = item
 				}
-				motion.item(c, item, i, 1)
 				item.Children(func() {
 					if o.Icon != nil {
 						ui.Icon(c, o.Icon).FontSize(14).TextColor(tk.TextSecondary)
@@ -194,16 +193,14 @@ func uiDatePicker(c *ui.Context, value *time.Time, p datePickerProps) ui.Element
 				cal.Focus(ui.FocusOptions{PreventScroll: true})
 				*focused = true
 			}
-			motion.item(c, cal, 0, 1)
 			onChanged(cal, func() { *value, *open = dateOf(calVal), false })
-			todayRow := ui.Row(c).Justify(ui.Center).Padding(4, 0, 0, 0).FillWidth().Children(func() {
+			ui.Row(c).Justify(ui.Center).Padding(4, 0, 0, 0).FillWidth().Children(func() {
 				uiClickBtn(c, "Today", buttonProps{Variant: buttonText, Size: sizeSmall}, func() { *value, *open = today, false })
 			})
-			motion.item(c, todayRow, 1, 1)
 		})
 		if panel.Valid() {
 			panel.Background(tk.BgElevated)
-			motion.panel(c, panel, c.Theme().Radius+2)
+			motion.panel(c, panel)
 		}
 	})
 	return trigger

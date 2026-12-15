@@ -42,7 +42,7 @@ func renderMenuPopup(c *ui.Context, m ui.MenuParts, items []menuItem, topMargin 
 	tk, chosen := tokensOf(c), ""
 	motion := popupAnimation(c, m.Trigger, m.Open(), topMargin == 0)
 	m.Popup(func(panel ui.Element) {
-		motion.panel(c, panel, tk.BorderRadius)
+		motion.panel(c, panel)
 		observeMotionInput(c, panel)
 		var highlighted ui.Element
 		var fill ui.Color
@@ -51,22 +51,19 @@ func renderMenuPopup(c *ui.Context, m ui.MenuParts, items []menuItem, topMargin 
 		}
 		tk.Elevate(panel.Padding(4).Radius(tk.BorderRadius).MinWidth(220).Background(tk.BgElevated), boxShadowSecondary)
 		panel.Children(func() {
-			rowIndex := 0
 			for i, it := range items {
 				if it.Divider {
-					motion.item(c, ui.Box(c.Key(i)).Height(1).Margin(4, 0).AlignSelf(ui.Stretch).Background(tk.Border), rowIndex, 1)
+					ui.Box(c.Key(i)).Height(1).Margin(4, 0).AlignSelf(ui.Stretch).Background(tk.Border)
 					continue
 				}
 				el := m.Item().Disabled(it.Disabled).Padding(6, 12).MinHeight(32).Radius(tk.BorderRadiusSM).AlignSelf(ui.Stretch).FontSize(14)
 				fg, icon := pick(it.Danger, tk.Error, tk.Text), pick(it.Danger, tk.Error, tk.TextSecondary)
-				opacity := float32(1)
 				if it.Disabled {
-					fg, icon, opacity = tk.TextDisabled, tk.TextDisabled, .5
+					fg, icon = tk.TextDisabled, tk.TextDisabled
+					el.Opacity(.5)
 				} else if el.Pressed() || el.Highlighted() {
 					highlighted, fill = el, pick(el.Pressed(), tk.FillSecondary, pick(it.Danger, tk.ErrorBg, tk.FillTertiary))
 				}
-				motion.item(c, el, rowIndex, opacity)
-				rowIndex++
 				el.TextColor(fg).Children(func() {
 					ui.Row(c).Grow(1).Children(func() {
 						if it.Icon != nil {
