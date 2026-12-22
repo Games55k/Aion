@@ -280,21 +280,37 @@ func (d *boardDragState) cardNudgeTarget(status model.Status, idx int, taskID st
 	if !d.active || d.hoverStatus != status || d.hoverSlot < 0 || d.hoverOwnHome || taskID == d.taskID {
 		return 0
 	}
-	// Do not nudge if the insertion indicator is suppressed.
+	// Do not nudge if the insertion slot is suppressed.
 	if !d.hoverSlotShow[columnOrder(status)] {
 		return 0
 	}
-	// Gently part neighboring cards around the active insertion slot (pure visual
-	// offset, zero layout shift).
+	// Generously part neighboring cards visually to open a calm breathing space
+	// for the Apple-style drop capsule (pure visual offset, zero layout shift).
 	switch {
+	case d.hoverSlot == 0:
+		if idx == 0 {
+			return 18
+		}
+		if idx == 1 {
+			return 6
+		}
+		return 0
+	case d.hoverSlot >= len(tasks):
+		if idx == len(tasks)-1 {
+			return -5
+		}
+		if idx == len(tasks)-2 {
+			return -1.5
+		}
+		return 0
 	case idx == d.hoverSlot-1:
-		return -5.5
+		return -7
 	case idx == d.hoverSlot-2:
-		return -2.0
+		return -2.5
 	case idx == d.hoverSlot:
-		return 5.5
+		return 9
 	case idx == d.hoverSlot+1:
-		return 2.0
+		return 3
 	default:
 		return 0
 	}
@@ -489,35 +505,35 @@ func (d *boardDragState) touchdownProgress(now time.Time) float32 {
 	return p
 }
 
-// paintSourceRecess draws the calm indented cradle where the dragged card
-// lifted out of, replacing the old washed-out 0.55-opacity duplicate.
+// paintSourceRecess draws a serene recessed tray where the dragged card lifted
+// out of, using Apple-style solid surface depth and a whisper-fine hairline.
 func paintSourceRecess(p *ui.Painter, tk *uiTokens, r ui.Rect, accent ui.Color, lift float32, hoveringHome bool) {
 	if lift <= 0.01 || r.W <= 0 || r.H <= 0 {
 		return
 	}
 	a := clamp32(lift, 0, 1)
 	const radius = float32(16)
-	baseFill := pick(tk.Dark, ui.RGBA(255, 255, 255, 0.032*a), ui.RGBA(15, 23, 42, 0.032*a))
+	baseFill := pick(tk.Dark, ui.RGBA(255, 255, 255, 0.032*a), ui.RGBA(15, 23, 42, 0.035*a))
 	if hoveringHome {
-		baseFill = accent.Alpha(pick(tk.Dark, 0.09*a, 0.055*a))
+		baseFill = accent.Alpha(pick(tk.Dark, float32(0.11), 0.065) * a)
 	}
 	p.Fill(r, baseFill, radius)
 
-	// Soft top inner-shadow gradient so the slot reads as a subtle recessed tray.
+	// Soft top inner-shadow gradient so the slot reads as a calm indented cradle.
 	p.Clip(r, radius, func() {
 		topShade := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: min(14, r.H*0.35)}
 		p.FillGradient(topShade, ui.LinearGradient{
-			From:  ui.RGBA(0, 0, 0, pick(tk.Dark, 0.16*a, 0.045*a)),
+			From:  ui.RGBA(0, 0, 0, pick(tk.Dark, float32(0.18), 0.042)*a),
 			To:    ui.Transparent,
 			Angle: 180,
 		}, 0)
 	})
 
-	borderColor := pick(tk.Dark, ui.RGBA(255, 255, 255, 0.14*a), ui.RGBA(15, 23, 42, 0.12*a))
+	borderColor := pick(tk.Dark, ui.RGBA(255, 255, 255, 0.09*a), ui.RGBA(15, 23, 42, 0.08*a))
 	if hoveringHome {
-		borderColor = accent.Alpha(pick(tk.Dark, 0.45*a, 0.38*a))
+		borderColor = accent.Alpha(pick(tk.Dark, float32(0.42), 0.32) * a)
 	}
-	p.StrokeDashed(r, borderColor, radius, 1.25)
+	p.Stroke(r, borderColor, radius, 1)
 }
 
 // paintColumnAuraFill paints a subtle semantic mist + pointer-tracking radial
@@ -570,28 +586,32 @@ func paintColumnAuraBorder(p *ui.Painter, tk *uiTokens, r ui.Rect, accent ui.Col
 	p.Stroke(r, accent.Alpha(pick(tk.Dark, float32(0.40), 0.28)*g), 24, 1.5)
 }
 
-// boardInsertionLineY returns the target window Y for the insertion beam.
+// boardInsertionLineY returns the centered window Y for the Apple-style drop
+// capsule inside the visually parted gap between cards.
 func boardInsertionLineY(r ui.Rect, cardEls []ui.Element, slot int) float32 {
 	if len(cardEls) == 0 {
-		return r.Y + 12
+		return r.Y + 8
 	}
-	var lineY float32
+	var centerY float32
 	switch {
 	case slot <= 0:
-		lineY = cardEls[0].Bounds().Y - 8
+		// Card 0 visually parts +18px downward, opening a clean top landing slot.
+		centerY = max(r.Y+11, cardEls[0].Bounds().Y+3)
 	case slot >= len(cardEls):
 		b := cardEls[len(cardEls)-1].Bounds()
-		lineY = b.Y + b.H + 8
+		centerY = b.Y + b.H + 11
 	default:
+		// Adjacent cards part -7px / +9px, shifting the visual midpoint by +1px.
 		prev, next := cardEls[slot-1].Bounds(), cardEls[slot].Bounds()
-		lineY = (prev.Y + prev.H + next.Y) / 2
+		centerY = (prev.Y+prev.H+next.Y)/2 + 1
 	}
-	return max(r.Y+6, min(r.Y+r.H-6, lineY))
+	return max(r.Y+11, min(r.Y+r.H-11, centerY))
 }
 
-// paintBoardInsertionBeam draws a gliding, luminous fiber-optic insertion
-// ribbon between cards or a serene glass cradle for an empty column.
-func paintBoardInsertionBeam(p *ui.Painter, tk *uiTokens, accent ui.Color, r ui.Rect, cardEls []ui.Element, lineY, vis, dragCardH float32) {
+// paintBoardInsertionSlot draws a serene, Apple-inspired frosted drop capsule
+// nested inside the parted gap between cards (or a calm glass receptacle in an
+// empty column), avoiding harsh glowing horizontal lines or dots.
+func paintBoardInsertionSlot(p *ui.Painter, tk *uiTokens, accent ui.Color, r ui.Rect, cardEls []ui.Element, centerY, vis, dragCardH float32) {
 	if vis <= 0.005 || r.W <= 0 || r.H <= 0 {
 		return
 	}
@@ -599,71 +619,88 @@ func paintBoardInsertionBeam(p *ui.Painter, tk *uiTokens, accent ui.Color, r ui.
 	p.Clip(r, 0, func() {
 		x, w := r.X+4, max(r.W-8, 40)
 		if len(cardEls) == 0 {
-			cradleH := clamp32(dragCardH, 76, 124)
-			scale := 0.94 + 0.06*v
+			cradleH := clamp32(dragCardH, 76, 120)
+			scale := 0.96 + 0.04*v
 			cw, ch := w*scale, cradleH*scale
 			sr := ui.Rect{
 				X: x + (w-cw)/2,
-				Y: r.Y + 10 + (cradleH-ch)/2,
+				Y: r.Y + 8 + (cradleH-ch)/2,
 				W: cw,
 				H: ch,
 			}
-			p.FillRadialGradient(sr, ui.RadialGradient{
-				Center: ui.Point{X: 0.5, Y: 0.5},
-				Radius: max(cw*0.65, 90),
-				Oklab:  true,
+			const radius = float32(16)
+			p.FillGradient(sr, ui.LinearGradient{
+				Angle: 180,
+				Oklab: true,
 				Stops: []ui.GradientStop{
-					{Color: accent.Alpha(pick(tk.Dark, float32(0.16), 0.10) * v), At: 0},
-					{Color: accent.Alpha(pick(tk.Dark, float32(0.05), 0.03) * v), At: 1},
+					{Color: accent.Alpha(pick(tk.Dark, float32(0.14), 0.08) * v), At: 0},
+					{Color: accent.Alpha(pick(tk.Dark, float32(0.07), 0.04) * v), At: 1},
 				},
-			}, 16)
-			p.StrokeDashed(sr, accent.Alpha(pick(tk.Dark, float32(0.62), 0.48)*v), 16, 1.5)
+			}, radius)
+			p.Clip(sr, radius, func() {
+				p.FillGradient(ui.Rect{X: sr.X + 16, Y: sr.Y, W: max(sr.W-32, 0), H: 1.5}, ui.LinearGradient{
+					Angle: 90,
+					Stops: []ui.GradientStop{
+						{Color: ui.RGBA(255, 255, 255, 0), At: 0},
+						{Color: ui.RGBA(255, 255, 255, pick(tk.Dark, float32(0.18), 0.72)*v), At: 0.5},
+						{Color: ui.RGBA(255, 255, 255, 0), At: 1},
+					},
+				}, 1)
+			})
+			p.Stroke(sr, accent.Alpha(pick(tk.Dark, float32(0.32), 0.22)*v), radius, 1)
 			return
 		}
 		if b0 := cardEls[0].Bounds(); b0.W > 0 {
 			x, w = b0.X, b0.W
 		}
-		y := max(r.Y+6, min(r.Y+r.H-6, lineY))
+		cy := max(r.Y+11, min(r.Y+r.H-11, centerY))
 
-		// Beam blooms gracefully outward from the center as visibility rises.
-		bw := w * (0.38 + 0.62*v)
-		bx := x + (w-bw)/2
+		// Serene Apple-style frosted drop capsule blooming softly in the opened gap.
+		sw := w * (0.94 + 0.06*v)
+		sh := float32(18) * (0.72 + 0.28*v)
+		rad := sh / 2
+		slotRect := ui.Rect{
+			X: x + (w-sw)/2,
+			Y: cy - sh/2,
+			W: sw,
+			H: sh,
+		}
 
-		// Soft diffused halo behind the filament.
-		halo := ui.Rect{X: bx, Y: y - 9, W: bw, H: 18}
-		p.FillRadialGradient(halo, ui.RadialGradient{
-			Center: ui.Point{X: 0.5, Y: 0.5},
-			Radius: max(bw*0.55, 60),
-			Oklab:  true,
-			Stops: []ui.GradientStop{
-				{Color: accent.Alpha(pick(tk.Dark, float32(0.30), 0.19) * v), At: 0},
-				{Color: accent.Alpha(pick(tk.Dark, float32(0.10), 0.06) * v), At: 0.55},
-				{Color: accent.Alpha(0), At: 1},
-			},
-		}, 9)
-
-		// Feathered luminous filament with a bright pearlescent core.
-		core := accent.Mix(ui.RGB(255, 255, 255), pick(tk.Dark, float32(0.36), 0.18))
-		beam := ui.Rect{X: bx + 2, Y: y - 1.25, W: max(bw-4, 0), H: 2.5}
-		p.FillGradient(beam, ui.LinearGradient{
-			Angle: 90,
+		// Translucent frosted surface well.
+		p.FillGradient(slotRect, ui.LinearGradient{
+			Angle: 180,
 			Oklab: true,
 			Stops: []ui.GradientStop{
-				{Color: accent.Alpha(0), At: 0},
-				{Color: accent.Alpha(0.72 * v), At: 0.10},
-				{Color: core.Alpha(0.96 * v), At: 0.50},
-				{Color: accent.Alpha(0.72 * v), At: 0.90},
-				{Color: accent.Alpha(0), At: 1},
+				{Color: accent.Alpha(pick(tk.Dark, float32(0.19), 0.105) * v), At: 0},
+				{Color: accent.Alpha(pick(tk.Dark, float32(0.11), 0.06) * v), At: 1},
 			},
-		}, 1.25)
+		}, rad)
 
-		// Delicate luminous anchor pips at both ends.
-		pipR := float32(2.5) * (0.5 + 0.5*v)
-		pipHalo := pipR * 2.2
-		for _, cx := range []float32{bx + 6, bx + bw - 6} {
-			p.Fill(ui.Rect{X: cx - pipHalo, Y: y - pipHalo, W: pipHalo * 2, H: pipHalo * 2}, accent.Alpha(0.18*v), pipHalo)
-			p.Fill(ui.Rect{X: cx - pipR, Y: y - pipR, W: pipR * 2, H: pipR * 2}, core.Alpha(0.92*v), pipR)
-		}
+		// Delicate top inner catchlight mimicking Liquid Glass refraction.
+		p.Clip(slotRect, rad, func() {
+			p.FillGradient(ui.Rect{X: slotRect.X + 14, Y: slotRect.Y + 0.5, W: max(slotRect.W-28, 0), H: 1}, ui.LinearGradient{
+				Angle: 90,
+				Stops: []ui.GradientStop{
+					{Color: ui.RGBA(255, 255, 255, 0), At: 0},
+					{Color: ui.RGBA(255, 255, 255, pick(tk.Dark, float32(0.22), 0.78)*v), At: 0.5},
+					{Color: ui.RGBA(255, 255, 255, 0), At: 1},
+				},
+			}, 0.5)
+		})
+
+		// Crisp architectural 1px perimeter hairline.
+		p.Stroke(slotRect, accent.Alpha(pick(tk.Dark, float32(0.38), 0.25)*v), rad, 1)
+
+		// Restrained Apple-proportioned center tactile pill (no full-width line).
+		pillW := min(float32(36), max(sw*0.14, 24)) * (0.7 + 0.3*v)
+		pillH := float32(3)
+		pillColor := accent.Mix(ui.RGB(255, 255, 255), pick(tk.Dark, float32(0.24), 0.0))
+		p.Fill(ui.Rect{
+			X: x + (w-pillW)/2,
+			Y: cy - pillH/2,
+			W: pillW,
+			H: pillH,
+		}, pillColor.Alpha(pick(tk.Dark, float32(0.62), 0.48)*v), pillH/2)
 	})
 }
 

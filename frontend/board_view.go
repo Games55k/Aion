@@ -237,7 +237,7 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 				return
 			}
 			lineY := float32(motion.drag.slotY[colIdx].val)
-			paintBoardInsertionBeam(p, tk, colAccent, r, cardEls, lineY, vis, motion.drag.cardH)
+			paintBoardInsertionSlot(p, tk, colAccent, r, cardEls, lineY, vis, motion.drag.cardH)
 		})
 
 		ui.Row(c).Padding(16, 0, 0, 0).Gap(8).AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
