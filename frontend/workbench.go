@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -254,6 +255,7 @@ type Workbench struct {
 	paletteArchivedTasks                       []model.Task
 	taskAttachments                            map[string][]model.Attachment
 	searchQuery, priorityFilter, dueDateFilter string
+	boardAutoSortPriority                      bool
 	tagFilters, allBoardTags                   []string
 	quickTaskTitles                            map[model.Status]string
 
@@ -889,7 +891,75 @@ func (w *Workbench) applyBoardFilters() {
 			cols[columnOrder(t.Status)] = append(cols[columnOrder(t.Status)], t)
 		}
 	}
+	if w.boardAutoSortPriority {
+		sortByPriority := func(tasks []model.Task) {
+			slices.SortStableFunc(tasks, func(a, b model.Task) int {
+				return cmp.Compare(prioritySortRank(a.Priority), prioritySortRank(b.Priority))
+			})
+		}
+		for i := range cols {
+			sortByPriority(cols[i])
+		}
+		filtered = filtered[:0]
+		for i := range cols {
+			filtered = append(filtered, cols[i]...)
+		}
+	}
 	w.filteredTasks, w.filteredByStatus = filtered, cols
+}
+
+func prioritySortRank(p model.Priority) int {
+	switch p {
+	case model.Urgent:
+		return 0
+	case model.High:
+		return 1
+	case model.Medium:
+		return 2
+	case model.Low:
+		return 3
+	default:
+		return 4
+	}
+}
+
+// priorityBand returns the half-open index range [start, end) in a priority-sorted
+// column where tasks with priority p belong.
+func priorityBand(tasks []model.Task, p model.Priority) (int, int) {
+	rank := prioritySortRank(p)
+	start := 0
+	for start < len(tasks) && prioritySortRank(tasks[start].Priority) < rank {
+		start++
+	}
+	end := start
+	for end < len(tasks) && prioritySortRank(tasks[end].Priority) == rank {
+		end++
+	}
+	return start, end
+}
+
+func (w *Workbench) BoardAutoSortPriority() bool { return w.boardAutoSortPriority }
+
+func (w *Workbench) SetBoardAutoSortPriority(enabled bool) {
+	if w.IsRestoring() || w.boardAutoSortPriority == enabled {
+		return
+	}
+	if err := w.app.Settings.SetBoardAutoSortPriority(context.Background(), enabled); err != nil {
+		return
+	}
+	w.boardAutoSortPriority = enabled
+	w.applyBoardFilters()
+}
+
+func (w *Workbench) ToggleBoardAutoSortPriority() {
+	w.SetBoardAutoSortPriority(!w.boardAutoSortPriority)
+}
+
+func (w *Workbench) taskPriorityByID(taskID string) model.Priority {
+	if i := slices.IndexFunc(w.boardTasks, func(t model.Task) bool { return t.ID == taskID }); i >= 0 {
+		return w.boardTasks[i].Priority
+	}
+	return model.NoPriority
 }
 
 func taskMatchesTagsAndQuery(t model.Task, wantedTags []string, q string) bool {
@@ -1084,9 +1154,34 @@ func (w *Workbench) MoveOrReorderTaskToSlot(draggedTaskID string, targetStatus m
 	}
 	visible := w.TasksInColumn(targetStatus)
 	visibleSlot = min(max(visibleSlot, 0), len(visible))
-	if w.boardTasks[di].Status == targetStatus {
+	dragged := w.boardTasks[di]
+	if dragged.Status == targetStatus {
 		draggedIdx := slices.IndexFunc(visible, func(t model.Task) bool { return t.ID == draggedTaskID })
-		if draggedIdx < 0 || visibleSlot == draggedIdx || visibleSlot == draggedIdx+1 {
+		if draggedIdx < 0 {
+			return
+		}
+		if w.boardAutoSortPriority {
+			bandStart, bandEnd := priorityBand(visible, dragged.Priority)
+			visibleSlot = min(max(visibleSlot, bandStart), bandEnd)
+			if visibleSlot == draggedIdx || visibleSlot == draggedIdx+1 {
+				return
+			}
+			ids := make([]string, 0, bandEnd-bandStart)
+			for _, t := range visible[bandStart:bandEnd] {
+				if t.ID != draggedTaskID {
+					ids = append(ids, t.ID)
+				}
+			}
+			insertAt := visibleSlot - bandStart
+			if visibleSlot > draggedIdx {
+				insertAt--
+			}
+			if w.app.Projects.ReorderTasks(context.Background(), w.activeProjectID, targetStatus, slices.Insert(ids, insertAt, draggedTaskID)) == nil {
+				w.ReloadBoardTasks()
+			}
+			return
+		}
+		if visibleSlot == draggedIdx || visibleSlot == draggedIdx+1 {
 			return
 		}
 		ids := make([]string, 0, len(visible))
@@ -1104,7 +1199,24 @@ func (w *Workbench) MoveOrReorderTaskToSlot(draggedTaskID string, targetStatus m
 		return
 	}
 	destTasks, destIdx := w.UnfilteredTasksInColumn(targetStatus), 0
-	if len(visible) > 0 {
+	if w.boardAutoSortPriority {
+		bandStart, bandEnd := priorityBand(visible, dragged.Priority)
+		visibleSlot = min(max(visibleSlot, bandStart), bandEnd)
+		switch {
+		case bandStart == bandEnd:
+			destIdx = len(destTasks)
+		case visibleSlot < bandEnd:
+			if idx := slices.IndexFunc(destTasks, func(t model.Task) bool { return t.ID == visible[visibleSlot].ID }); idx >= 0 {
+				destIdx = idx
+			}
+		default:
+			if idx := slices.IndexFunc(destTasks, func(t model.Task) bool { return t.ID == visible[bandEnd-1].ID }); idx >= 0 {
+				destIdx = idx + 1
+			} else {
+				destIdx = len(destTasks)
+			}
+		}
+	} else if len(visible) > 0 {
 		refID := visible[min(visibleSlot, len(visible)-1)].ID
 		if idx := slices.IndexFunc(destTasks, func(t model.Task) bool { return t.ID == refID }); idx >= 0 {
 			destIdx = idx + pick(visibleSlot >= len(visible), 1, 0)
@@ -1118,6 +1230,9 @@ func (w *Workbench) MoveOrReorderTaskToSlot(draggedTaskID string, targetStatus m
 func (w *Workbench) StepTaskInColumn(taskID string, status model.Status, delta int) {
 	if visible := w.TasksInColumn(status); delta != 0 {
 		if idx := slices.IndexFunc(visible, func(t model.Task) bool { return t.ID == taskID }); idx >= 0 && idx+delta >= 0 && idx+delta < len(visible) {
+			if w.boardAutoSortPriority && visible[idx].Priority != visible[idx+delta].Priority {
+				return
+			}
 			w.MoveOrReorderTaskToSlot(taskID, status, idx+delta+pick(delta > 0, 1, 0))
 		}
 	}
@@ -1571,6 +1686,10 @@ func (w *Workbench) ReloadSettings() {
 	}
 	if ws.HiddenModulesErr == nil {
 		w.applyHiddenModules(ws.HiddenModules)
+	}
+	if ws.BoardAutoSortPriorityErr == nil && w.boardAutoSortPriority != ws.BoardAutoSortPriority {
+		w.boardAutoSortPriority = ws.BoardAutoSortPriority
+		w.applyBoardFilters()
 	}
 }
 

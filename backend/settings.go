@@ -112,19 +112,21 @@ func (s *Settings) SetUpdateCheckPolicy(ctx context.Context, pol UpdateCheckPoli
 }
 
 type WorkbenchSettings struct {
-	Theme             string
-	ThemeErr          error
-	UpdateCheckPolicy UpdateCheckPolicy
-	UpdateCheckErr    error
-	HiddenModules     []string
-	HiddenModulesErr  error
+	Theme                    string
+	ThemeErr                 error
+	UpdateCheckPolicy        UpdateCheckPolicy
+	UpdateCheckErr           error
+	HiddenModules            []string
+	HiddenModulesErr         error
+	BoardAutoSortPriority    bool
+	BoardAutoSortPriorityErr error
 }
 
 func (s *Settings) LoadWorkbenchSettings(ctx context.Context) WorkbenchSettings {
 	res := WorkbenchSettings{Theme: "system", UpdateCheckPolicy: DefaultUpdateCheckPolicy(), HiddenModules: []string{}}
-	raw := make(map[string]string, 3)
+	raw := make(map[string]string, 4)
 	err := s.s.Read(ctx, func(tx *sql.Tx) error {
-		_, err := store.QueryRows(ctx, tx, "SELECT key, value FROM settings WHERE key IN ('app.theme', 'app.update_check', 'app.hidden_modules')", func(rows *sql.Rows) (struct{}, error) {
+		_, err := store.QueryRows(ctx, tx, "SELECT key, value FROM settings WHERE key IN ('app.theme', 'app.update_check', 'app.hidden_modules', 'app.board_auto_sort_priority')", func(rows *sql.Rows) (struct{}, error) {
 			var k, v string
 			err := rows.Scan(&k, &v)
 			raw[k] = v
@@ -133,7 +135,7 @@ func (s *Settings) LoadWorkbenchSettings(ctx context.Context) WorkbenchSettings 
 		return err
 	})
 	if err != nil {
-		res.ThemeErr, res.UpdateCheckErr, res.HiddenModulesErr = err, err, err
+		res.ThemeErr, res.UpdateCheckErr, res.HiddenModulesErr, res.BoardAutoSortPriorityErr = err, err, err, err
 		return res
 	}
 	if v, ok := raw["app.theme"]; ok {
@@ -156,7 +158,18 @@ func (s *Settings) LoadWorkbenchSettings(ctx context.Context) WorkbenchSettings 
 		}
 		res.HiddenModules, res.HiddenModulesErr = hidden, err
 	}
+	if v, ok := raw["app.board_auto_sort_priority"]; ok {
+		res.BoardAutoSortPriorityErr = json.Unmarshal([]byte(v), &res.BoardAutoSortPriority)
+	}
 	return res
+}
+
+func (s *Settings) BoardAutoSortPriority(ctx context.Context) (bool, error) {
+	return getOrDefault(s, ctx, "app.board_auto_sort_priority", false)
+}
+
+func (s *Settings) SetBoardAutoSortPriority(ctx context.Context, enabled bool) error {
+	return s.Set(ctx, "app.board_auto_sort_priority", enabled)
 }
 
 func (s *Settings) HiddenModules(ctx context.Context) ([]string, error) {

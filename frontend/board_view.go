@@ -114,7 +114,22 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 				uiClickBtn(c, "清除筛选", buttonProps{Variant: buttonText, Size: sizeSmall}, w.ClearBoardFilters)
 			}
 		}).Wrap().Grow(1).MinWidth(0)
-		uiClickBtn(c, "+ 新建任务", buttonProps{Size: sizeSmall}, func() { w.OpenCreateTaskModal(model.Planned) })
+		uiRow(c, 8, func() {
+			autoSort := w.boardAutoSortPriority
+			sortBtn := ui.ButtonBase(c.Key("board-sort-priority")).Height(28).PaddingX(11).Gap(5).Radius(40).FontSize(13).AlignItems(ui.Center).Cursor(ui.CursorPointer).
+				Label("自动按优先级排序")
+			if autoSort {
+				sortBtn.Background(tk.PrimaryBg).Border(1, tk.Primary.Alpha(pick(tk.Dark, float32(0.42), 0.30))).TextColor(tk.Primary).FontWeight(500)
+			} else {
+				sortBtn.Background(pick(sortBtn.Hovered(), tk.FillSecondary, tk.FillTertiary)).Border(1, ui.Transparent).TextColor(pick(sortBtn.Hovered(), tk.Text, tk.TextSecondary)).FontWeight(400)
+			}
+			sortBtn.Children(func() {
+				ui.Icon(c, iconArrowDownWideNarrow()).FontSize(13)
+				ui.Text(c, "按优先级排序").SingleLine()
+			})
+			onClick(sortBtn, w.ToggleBoardAutoSortPriority)
+			uiClickBtn(c, "+ 新建任务", buttonProps{Size: sizeSmall}, func() { w.OpenCreateTaskModal(model.Planned) })
+		}).Shrink(0)
 	}).Padding(12, 48, 16, 48)
 
 	lanes := ui.Row(c.Key("board-lanes-"+p.ID)).Grow(1).Basis(0).MinWidth(0).Padding(0, 48, 36, 48).Gap(24).AlignItems(ui.Stretch).AlignSelf(ui.Stretch)
@@ -167,7 +182,9 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 		scrollBox.Children(func() {
 			ui.Grid(c.Key("col-cards-"+w.activeProjectID+"-"+string(col.Status))).Columns(1).Gap(16).AlignSelf(ui.Stretch).Children(func() {
 				for idx, task := range tasks {
-					card := w.renderTaskCard(c.Key(task.ID), tk, task, idx, len(tasks)).ColumnStart(1).RowStart(idx + 1)
+					canUp := idx > 0 && (!w.boardAutoSortPriority || tasks[idx-1].Priority == task.Priority)
+					canDown := idx < len(tasks)-1 && (!w.boardAutoSortPriority || tasks[idx+1].Priority == task.Priority)
+					card := w.renderTaskCard(c.Key(task.ID), tk, task, canUp, canDown).ColumnStart(1).RowStart(idx + 1)
 					cardEls[idx] = card
 					launching := w.taskFlight.sourceID == task.ID && w.detailModalOpen() && !w.taskFlight.open
 					hide := w.taskFlight.captureCard(card, task.ID, launching)
@@ -185,18 +202,31 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 		dropPayload, isDropped := ui.Drop[DragTaskPayload](scrollBox)
 		if colOver && colOverPayload.FromStatus != col.Status {
 			_, py, _ := colBox.PointerPosition()
+			slot := 0
+			if w.boardAutoSortPriority {
+				bandStart, _ := priorityBand(tasks, w.taskPriorityByID(colOverPayload.TaskID))
+				slot = bandStart
+			}
 			motion.drag.hoverStatus = col.Status
-			motion.drag.hoverSlot = 0
+			motion.drag.hoverSlot = slot
 			motion.drag.hoverCrossCol = true
 			motion.drag.hoverPointerY = colBox.Bounds().Y + py
 			motion.drag.hoverColHas[colIdx] = true
 			motion.drag.hoverSlotShow[colIdx] = true
-			motion.drag.hoverSlotY[colIdx] = boardInsertionLineY(scrollBox.Bounds(), cardEls, 0)
+			motion.drag.hoverSlotY[colIdx] = boardInsertionLineY(scrollBox.Bounds(), cardEls, slot)
 		}
 		if isOver || isDropped {
 			_, py, _ := scrollBox.PointerPosition()
 			pointerWinY := scrollBox.Bounds().Y + py
 			slot := boardInsertionSlot(cardEls, pointerWinY)
+			payload := overPayload
+			if isDropped {
+				payload = dropPayload
+			}
+			if w.boardAutoSortPriority {
+				bandStart, bandEnd := priorityBand(tasks, w.taskPriorityByID(payload.TaskID))
+				slot = min(max(slot, bandStart), bandEnd)
+			}
 			if isDropped {
 				moved := dropPayload.FromStatus != col.Status
 				if !moved {
@@ -432,7 +462,7 @@ func (m *boardMotion) finalizeCard(c *ui.Context, card, v ui.Element, s boardCar
 	})
 }
 
-func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, indexInCol, colCount int) ui.Element {
+func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, canStepUp, canStepDown bool) ui.Element {
 	selected, dueTrimmed := w.selectedTaskID == t.ID, strings.TrimSpace(t.DueDate)
 	card := ui.Column(c).Padding(20).Gap(12).Radius(16).Background(tk.BgElevated).AlignSelf(ui.Stretch).Cursor(ui.CursorPointer).
 		Focusable().Label("任务卡片 " + t.Title).Drag(DragTaskPayload{TaskID: t.ID, FromStatus: t.Status})
@@ -450,8 +480,8 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 			{Key: "move:planned", Label: "移至 计划", Icon: iconCircleDashed(), Disabled: t.Status == model.Planned},
 			{Key: "move:in_progress", Label: "移至 进行中", Icon: iconTimer(), Disabled: t.Status == model.InProgress},
 			{Key: "move:done", Label: "移至 已完成", Icon: iconCircleCheck(), Disabled: t.Status == model.Done}, {Divider: true},
-			{Key: "step:up", Label: "在列内上移", Icon: iconArrowUp(), Disabled: indexInCol <= 0},
-			{Key: "step:down", Label: "在列内下移", Icon: iconArrowDown(), Disabled: indexInCol >= colCount-1}, {Divider: true},
+			{Key: "step:up", Label: "在列内上移", Icon: iconArrowUp(), Disabled: !canStepUp},
+			{Key: "step:down", Label: "在列内下移", Icon: iconArrowDown(), Disabled: !canStepDown}, {Divider: true},
 			{Key: "delete", Label: "移入回收站", Icon: iconTrash2(), Danger: true},
 		}
 	}}); ch {
@@ -541,13 +571,13 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 						w.MoveTaskToColumn(t.ID, dst.st, 0)
 					}
 				}
-				if indexInCol > 0 || indexInCol < colCount-1 {
+				if canStepUp || canStepDown {
 					ui.Box(c).Width(1).Height(12).Margin(0, 2).Background(tk.BorderSecondary)
-					if indexInCol > 0 && renderStepReorderButton(c.Key("up"), tk, iconChevronUp(), "上移 "+t.Title) {
+					if canStepUp && renderStepReorderButton(c.Key("up"), tk, iconChevronUp(), "上移 "+t.Title) {
 						actionClicked = true
 						w.StepTaskInColumn(t.ID, t.Status, -1)
 					}
-					if indexInCol < colCount-1 && renderStepReorderButton(c.Key("down"), tk, iconChevronDown(), "下移 "+t.Title) {
+					if canStepDown && renderStepReorderButton(c.Key("down"), tk, iconChevronDown(), "下移 "+t.Title) {
 						actionClicked = true
 						w.StepTaskInColumn(t.ID, t.Status, 1)
 					}

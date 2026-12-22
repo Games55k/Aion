@@ -100,6 +100,7 @@ func TestBoardDragHandOffEndsBeforeNextFilter(t *testing.T) {
 	}
 }
 
+// Closed-form spring physics settle cleanly with velocity inheritance and no critically-damped overshoot.
 func TestBoardDragSpringPhysics(t *testing.T) {
 	// Underdamped spring inherits velocity, overshoots smoothly, and settles cleanly.
 	s := spring1D{val: 0, vel: 420}
@@ -175,4 +176,108 @@ func TestBoardDragCancelReturnsGracefullyAndRespectsReduceMotion(t *testing.T) {
 	if done := w.TasksInColumn(model.Done); len(done) != 1 || done[0].ID != t1.ID {
 		t.Fatalf("expected ReduceMotion drag to move task to Done, got %+v", done)
 	}
+}
+
+// Toggling priority auto-sort orders columns by priority, preserves same-priority order, and persists across reloads.
+func TestBoardAutoSortByPriority(t *testing.T) {
+	dataDir := t.TempDir()
+	_, w, tt := openTestWorkbench(t, dataDir, Host{})
+	w.OpenCreateProjectModal()
+	w.projectModalName = "PrioritySort"
+	w.SubmitProjectModal()
+
+	tNone, _ := w.QuickCreateTask(model.Planned, "无优先级任务")
+	tLow, _ := w.QuickCreateTask(model.Planned, "低优先级任务")
+	w.SetTaskPriority(tLow.ID, model.Low)
+	tHigh1, _ := w.QuickCreateTask(model.Planned, "高优先级一")
+	w.SetTaskPriority(tHigh1.ID, model.High)
+	tUrgent, _ := w.QuickCreateTask(model.Planned, "紧急任务")
+	w.SetTaskPriority(tUrgent.ID, model.Urgent)
+	tHigh2, _ := w.QuickCreateTask(model.Planned, "高优先级二")
+	w.SetTaskPriority(tHigh2.ID, model.High)
+	tMed, _ := w.QuickCreateTask(model.InProgress, "中优先级进行中")
+	w.SetTaskPriority(tMed.ID, model.Medium)
+	w.ClearSelectedTask()
+	tt.Frame()
+
+	idsOf := func(tasks []model.Task) []string {
+		out := make([]string, len(tasks))
+		for i, task := range tasks {
+			out[i] = task.ID
+		}
+		return out
+	}
+
+	// Default manual order preserves creation order.
+	wantManual := []string{tNone.ID, tLow.ID, tHigh1.ID, tUrgent.ID, tHigh2.ID}
+	if got := idsOf(w.TasksInColumn(model.Planned)); !equalStrings(got, wantManual) {
+		t.Fatalf("manual order mismatch: got=%v want=%v", got, wantManual)
+	}
+
+	// Toggle auto-sort via the toolbar button.
+	if err := tt.Click("自动按优先级排序"); err != nil {
+		t.Fatalf("click 自动按优先级排序: %v", err)
+	}
+	if !w.BoardAutoSortPriority() {
+		t.Fatal("expected BoardAutoSortPriority to be enabled after click")
+	}
+
+	// Sorted Urgent -> High (preserving High1 before High2) -> Low -> NoPriority.
+	wantSorted := []string{tUrgent.ID, tHigh1.ID, tHigh2.ID, tLow.ID, tNone.ID}
+	if got := idsOf(w.TasksInColumn(model.Planned)); !equalStrings(got, wantSorted) {
+		t.Fatalf("sorted order mismatch: got=%v want=%v", got, wantSorted)
+	}
+
+	// Reordering within the same priority band swaps High2 before High1.
+	w.StepTaskInColumn(tHigh2.ID, model.Planned, -1)
+	wantSwapped := []string{tUrgent.ID, tHigh2.ID, tHigh1.ID, tLow.ID, tNone.ID}
+	if got := idsOf(w.TasksInColumn(model.Planned)); !equalStrings(got, wantSwapped) {
+		t.Fatalf("same-priority reorder mismatch: got=%v want=%v", got, wantSwapped)
+	}
+
+	// Stepping across priority boundaries is ignored while auto-sort is active.
+	w.StepTaskInColumn(tHigh2.ID, model.Planned, -1)
+	if got := idsOf(w.TasksInColumn(model.Planned)); !equalStrings(got, wantSwapped) {
+		t.Fatalf("cross-priority step should be no-op: got=%v want=%v", got, wantSwapped)
+	}
+
+	// Changing a task's priority immediately re-sorts it into its new priority tier
+	// while preserving relative manual position (tNone was created before tUrgent).
+	w.SetTaskPriority(tNone.ID, model.Urgent)
+	wantPromoted := []string{tNone.ID, tUrgent.ID, tHigh2.ID, tHigh1.ID, tLow.ID}
+	if got := idsOf(w.TasksInColumn(model.Planned)); !equalStrings(got, wantPromoted) {
+		t.Fatalf("priority update auto-sort mismatch: got=%v want=%v", got, wantPromoted)
+	}
+
+	// Moving a Medium task into Planned places it between High and Low automatically.
+	w.MoveOrReorderTaskToSlot(tMed.ID, model.Planned, 0)
+	wantCross := []string{tNone.ID, tUrgent.ID, tHigh2.ID, tHigh1.ID, tMed.ID, tLow.ID}
+	if got := idsOf(w.TasksInColumn(model.Planned)); !equalStrings(got, wantCross) {
+		t.Fatalf("cross-column move auto-sort mismatch: got=%v want=%v", got, wantCross)
+	}
+
+	// Preference persists across Settings reload.
+	w.boardAutoSortPriority = false
+	w.ReloadSettings()
+	if !w.BoardAutoSortPriority() {
+		t.Fatal("expected persisted BoardAutoSortPriority=true after ReloadSettings")
+	}
+
+	// Toggling off restores manual position order without losing manual swaps.
+	w.SetBoardAutoSortPriority(false)
+	if got := w.TasksInColumn(model.Planned); len(got) != 6 || got[0].ID != tNone.ID {
+		t.Fatalf("expected manual order to be restored when turning auto-sort off, got=%+v", idsOf(got))
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

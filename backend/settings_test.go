@@ -106,6 +106,9 @@ func TestLoadWorkbenchSettingsMatchesIndividualGetters(t *testing.T) {
 	if ws.HiddenModulesErr != nil || len(ws.HiddenModules) != 0 {
 		t.Fatalf("default hidden modules mismatch: %+v", ws)
 	}
+	if ws.BoardAutoSortPriorityErr != nil || ws.BoardAutoSortPriority {
+		t.Fatalf("default board auto-sort priority mismatch: %+v", ws)
+	}
 
 	// Configured values.
 	if err := app.Settings.SetTheme(ctx, "dark"); err != nil {
@@ -116,6 +119,9 @@ func TestLoadWorkbenchSettingsMatchesIndividualGetters(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := app.Settings.SetHiddenModules(ctx, []string{"job_applications"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Settings.SetBoardAutoSortPriority(ctx, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -129,13 +135,19 @@ func TestLoadWorkbenchSettingsMatchesIndividualGetters(t *testing.T) {
 	if ws.HiddenModulesErr != nil || len(ws.HiddenModules) != 1 || ws.HiddenModules[0] != "job_applications" {
 		t.Fatalf("hidden modules mismatch: %+v", ws)
 	}
+	if ws.BoardAutoSortPriorityErr != nil || !ws.BoardAutoSortPriority {
+		t.Fatalf("board auto-sort priority mismatch: %+v", ws)
+	}
+	if got, err := app.Settings.BoardAutoSortPriority(ctx); err != nil || !got {
+		t.Fatalf("BoardAutoSortPriority getter mismatch: got=%v err=%v", got, err)
+	}
 
 	// Corrupting one setting key must isolate the error to that key without breaking sibling settings.
 	if err := app.Settings.Set(ctx, "app.hidden_modules", 12345); err != nil {
 		t.Fatal(err)
 	}
 	ws = app.Settings.LoadWorkbenchSettings(ctx)
-	if ws.ThemeErr != nil || ws.Theme != "dark" || ws.UpdateCheckErr != nil || ws.UpdateCheckPolicy != wantUp {
+	if ws.ThemeErr != nil || ws.Theme != "dark" || ws.UpdateCheckErr != nil || ws.UpdateCheckPolicy != wantUp || ws.BoardAutoSortPriorityErr != nil || !ws.BoardAutoSortPriority {
 		t.Fatalf("sibling settings affected by corrupt hidden_modules: %+v", ws)
 	}
 	if ws.HiddenModulesErr == nil {
