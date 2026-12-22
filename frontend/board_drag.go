@@ -92,6 +92,7 @@ var boardDragNudgeSpring = ui.Animation{Spring: ui.SpringOptions{Duration: 230 *
 type boardDragState struct {
 	active, wasActive bool
 	landing           bool
+	landSettled       bool
 	dropFired         bool
 	didMove           bool
 	landTargetReady   bool
@@ -144,6 +145,9 @@ type boardDragState struct {
 }
 
 func (d *boardDragState) beginFrame(now time.Time) {
+	if d.landSettled {
+		d.cancelLanding()
+	}
 	d.wasActive = d.active
 	d.active = false
 	d.dropFired = false
@@ -163,7 +167,7 @@ func (d *boardDragState) beginFrame(now time.Time) {
 }
 
 func (d *boardDragState) ownsVisual(taskID string) bool {
-	if taskID == "" || d.taskID != taskID {
+	if taskID == "" || d.taskID != taskID || d.width.val <= 0 {
 		return false
 	}
 	return d.active || d.wasActive || d.landing
@@ -171,6 +175,7 @@ func (d *boardDragState) ownsVisual(taskID string) bool {
 
 func (d *boardDragState) cancelLanding() {
 	d.landing = false
+	d.landSettled = false
 	d.didMove = false
 	d.touchdownOn = false
 	d.landTargetReady = false
@@ -187,6 +192,10 @@ func (d *boardDragState) observeDrag(c *ui.Context, card ui.Element, task model.
 		b = card.LayoutBounds()
 	}
 	if !d.wasActive || d.taskID != task.ID {
+		if d.landing && d.taskID != "" && d.taskID != task.ID {
+			// A previous card was still landing in an earlier column; rebuild so it paints live.
+			c.Invalidate()
+		}
 		// Fresh pickup: initialize card position, grab point, and spring state.
 		if !d.hasPress {
 			d.press = ui.Point{
@@ -198,6 +207,7 @@ func (d *boardDragState) observeDrag(c *ui.Context, card ui.Element, task model.
 		d.fromStatus = task.Status
 		d.landStatus = task.Status
 		d.landing = false
+		d.landSettled = false
 		d.didMove = false
 		d.touchdownOn = false
 		d.landTargetReady = false
@@ -325,17 +335,26 @@ func (d *boardDragState) finishFrame(c *ui.Context, now time.Time) {
 	justReleased := d.wasActive && !d.active
 	if justReleased {
 		if reduced {
-			d.landing = false
+			// Keep overlay painting on this release frame because finalizeCard already
+			// hid the live card; hand back cleanly on the immediate next frame.
+			d.landing = true
+			d.landSettled = true
 			d.didMove = false
 			d.touchdownOn = false
-			d.landTargetReady = false
-			d.taskID = ""
 			d.lift.snap(0)
 			d.rollZ.snap(0)
 			d.yawY.snap(0)
 			d.pitch.snap(0)
+			d.cardTint.snap(0)
+			if !d.dropFired && d.landTarget.W > 0 {
+				d.posX.snap(float64(d.landTarget.X))
+				d.posY.snap(float64(d.landTarget.Y))
+				d.width.snap(float64(d.landTarget.W))
+			}
+			c.Invalidate()
 		} else {
 			d.landing = true
+			d.landSettled = false
 			d.touchdownOn = false
 			// Inherit a refined fraction of pointer fling velocity for natural momentum.
 			d.posX.vel = clamp64(d.velX*0.38, -1300, 1300)
@@ -484,7 +503,20 @@ func (d *boardDragState) finishFrame(c *ui.Context, now time.Time) {
 			if mX || mY || mW || mL || mR || mY3 || mP3 || mT || touchMoving {
 				animating = true
 			} else {
-				d.cancelLanding()
+				// Keep the overlay painting at its exact settled destination on this frame
+				// (since finalizeCard already hid the inline card) and hand off cleanly on
+				// the immediate next frame so the card never flickers or disappears.
+				d.posX.snap(tx)
+				d.posY.snap(ty)
+				d.width.snap(tw)
+				d.lift.snap(0)
+				d.rollZ.snap(0)
+				d.yawY.snap(0)
+				d.pitch.snap(0)
+				d.cardTint.snap(0)
+				d.touchdownOn = false
+				d.landSettled = true
+				c.Invalidate()
 			}
 		}
 	}

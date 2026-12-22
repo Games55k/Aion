@@ -421,11 +421,12 @@ func (m *boardMotion) finalizeCard(c *ui.Context, card, v ui.Element, s boardCar
 	if s.owned {
 		// Suppress both inline painting and MyGo's built-in 0.75 drag ghost.
 		card.Effect(&boardDragHideEffect)
-		if s.dragging {
+		if s.dragging || (m.drag.landing && !m.drag.didMove) {
 			accent := boardColumnAccent(tk, status)
 			v.Draw(func(p *ui.Painter, r ui.Rect) {
 				lift := float32(m.drag.lift.val)
-				paintSourceRecess(p, tk, r, accent, lift, m.drag.hoverOwnHome && m.drag.hoverStatus == status)
+				hoverHome := m.drag.active && m.drag.hoverOwnHome && m.drag.hoverStatus == status
+				paintSourceRecess(p, tk, r, accent, lift, hoverHome)
 			})
 		}
 		return

@@ -270,6 +270,56 @@ func TestBoardAutoSortByPriority(t *testing.T) {
 	}
 }
 
+// Settling after a canceled or completed drag must keep the card visible without needing another pointer move.
+func TestBoardDragLandedCardStaysVisibleWithoutPointerMove(t *testing.T) {
+	for _, reduced := range []bool{false, true} {
+		_, w, tt := openTestWorkbench(t, t.TempDir(), Host{})
+		w.OpenCreateProjectModal()
+		w.projectModalName = "VisibleAfterLand"
+		w.SubmitProjectModal()
+		t1, err := w.QuickCreateTask(model.InProgress, "紧急任务")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetTaskPriority(t1.ID, model.Urgent)
+		t2, err := w.QuickCreateTask(model.InProgress, "高优任务")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.SetTaskPriority(t2.ID, model.High)
+		w.SetBoardAutoSortPriority(true)
+		w.ClearSelectedTask()
+		tt.SetPreferences(ui.Preferences{ReduceMotion: reduced})
+		tt.Frame()
+		tt.Advance(time.Second)
+
+		card := motionRect(t, tt, "任务卡片 高优任务")
+		lane := motionRect(t, tt, "看板列 进行中")
+		sample := func(r ui.Rect) [3]uint8 {
+			c := tt.Image().RGBAAt(int(r.X+r.W/2), int(r.Y+r.H-12))
+			return [3]uint8{c.R, c.G, c.B}
+		}
+		laneBg := tt.Image().RGBAAt(int(lane.X+lane.W/2), int(lane.Y+lane.H-48))
+		laneColor := [3]uint8{laneBg.R, laneBg.G, laneBg.B}
+		cardColor := sample(card)
+		if cardColor == laneColor {
+			t.Fatalf("expected distinct card and lane colors, both %v", cardColor)
+		}
+
+		// Drag t2 above the column and release outside drop targets so it springs back home.
+		tt.Press(card.X+card.W/2, card.Y+18)
+		tt.Move(card.X+card.W/2, lane.Y-20)
+		tt.Advance(40 * time.Millisecond)
+		tt.Release(card.X+card.W/2, lane.Y-20)
+
+		// Advance past full settle time with zero subsequent pointer events.
+		tt.Advance(time.Second)
+		if got := sample(card); got != cardColor {
+			t.Fatalf("reduced=%v: card vanished after landing without pointer move: got=%v want=%v (lane=%v)", reduced, got, cardColor, laneColor)
+		}
+	}
+}
+
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
