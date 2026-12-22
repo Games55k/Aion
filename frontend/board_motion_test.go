@@ -99,3 +99,80 @@ func TestBoardDragHandOffEndsBeforeNextFilter(t *testing.T) {
 		t.Fatal("filtered card did not settle")
 	}
 }
+
+func TestBoardDragSpringPhysics(t *testing.T) {
+	// Underdamped spring inherits velocity, overshoots smoothly, and settles cleanly.
+	s := spring1D{val: 0, vel: 420}
+	if !s.step(100, 18.5, 0.72, 0.016, 0.01) {
+		t.Fatal("expected spring to still be moving after 16ms")
+	}
+	if s.val <= 0 {
+		t.Fatalf("expected positive displacement with positive velocity, got %v", s.val)
+	}
+	// Exact closed-form solution settles cleanly even on a single large dt step.
+	if s.step(100, 18.5, 0.72, 1.5, 0.01) {
+		t.Fatalf("expected spring to settle within 1.5s, got val=%v vel=%v", s.val, s.vel)
+	}
+	if s.val != 100 || s.vel != 0 {
+		t.Fatalf("expected exact settled state (100, 0), got (%v, %v)", s.val, s.vel)
+	}
+
+	// Critically damped spring approaches monotonically without overshoot from rest.
+	crit := spring1D{val: 0, vel: 0}
+	for range 20 {
+		crit.step(1, 20, 1.0, 0.016, 0.001)
+		if crit.val < 0 || crit.val > 1.0001 {
+			t.Fatalf("critically damped spring overshot: %v", crit.val)
+		}
+	}
+}
+
+// Dragging across columns lifts an opaque overlay card, hides the source card
+// behind a recessed slot, and springs smoothly home even when canceled/missed.
+func TestBoardDragCancelReturnsGracefullyAndRespectsReduceMotion(t *testing.T) {
+	_, w, tt := openTestWorkbench(t, t.TempDir(), Host{})
+	w.OpenCreateProjectModal()
+	w.projectModalName = "DragPhysics"
+	w.SubmitProjectModal()
+	t1, err := w.QuickCreateTask(model.Planned, "Floating card")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.ClearSelectedTask()
+	tt.SetPreferences(ui.Preferences{})
+	tt.Frame()
+	tt.Advance(time.Second)
+
+	card := motionRect(t, tt, "任务卡片 Floating card")
+	startX, startY := card.X+card.W/2, card.Y+18
+	midX, midY := card.X+card.W+120, card.Y+140
+
+	tt.Press(startX, startY)
+	tt.Move(midX, midY)
+	tt.Advance(60 * time.Millisecond)
+
+	// Releasing outside any drop zone cancels the move and returns the card smoothly.
+	tt.Release(card.X-30, card.Y-30)
+	tt.Advance(time.Second)
+
+	planned := w.TasksInColumn(model.Planned)
+	if len(planned) != 1 || planned[0].ID != t1.ID {
+		t.Fatalf("expected canceled drag to stay in Planned, got %+v", planned)
+	}
+	settled := motionRect(t, tt, "任务卡片 Floating card")
+	if settled != card {
+		t.Fatalf("expected card layout unchanged after cancel: got %v want %v", settled, card)
+	}
+
+	// ReduceMotion still completes cross-column drag cleanly without lingering motion.
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	doneLane := motionRect(t, tt, "看板列 已完成")
+	tt.Press(card.X+card.W/2, card.Y+18)
+	tt.Move(doneLane.X+doneLane.W/2, doneLane.Y+120)
+	tt.Release(doneLane.X+doneLane.W/2, doneLane.Y+120)
+	tt.Frame()
+	if done := w.TasksInColumn(model.Done); len(done) != 1 || done[0].ID != t1.ID {
+		t.Fatalf("expected ReduceMotion drag to move task to Done, got %+v", done)
+	}
+}

@@ -122,24 +122,35 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 	// All three columns read the same snapshot, including the frame in which
 	// a quick action changes a later column before it has been built.
 	columns := w.filteredByStatus
+	now := c.Now()
 	motion.keyboard = *observeMotionInput(c, lanes)
-	motion.begin(columns)
+	motion.begin(columns, now)
 	lanes.Children(func() {
 		for _, col := range []boardColumnSpec{{model.Planned, "计划"}, {model.InProgress, "进行中"}, {model.Done, "已完成"}} {
-			w.renderBoardColumn(c.Key(string(col.Status)), tk, col, columns[columnOrder(col.Status)], motion)
+			w.renderBoardColumn(c.Key(string(col.Status)), tk, col, columns[columnOrder(col.Status)], motion, now)
 		}
 	})
-	motion.finish(c)
+	motion.finish(c, now)
+	w.renderDragOverlay(c, tk, &motion.drag)
 }
 
-func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColumnSpec, tasks []model.Task, motion *boardMotion) {
+func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColumnSpec, tasks []model.Task, motion *boardMotion, now time.Time) {
+	colIdx := columnOrder(col.Status)
+	colAccent := boardColumnAccent(tk, col.Status)
 	colBox := ui.Column(c).Grow(1).Basis(0).MinWidth(200).AlignSelf(ui.Stretch).Radius(24).Background(tk.FillTertiary).Padding(16, 12).Label("看板列 " + col.Title)
-	if payload, over := ui.DragOver[DragTaskPayload](colBox); over && payload.FromStatus != col.Status {
-		colBox.Background(tk.Fill)
-	}
+	colOverPayload, colOver := ui.DragOver[DragTaskPayload](colBox)
 	if payload, dropped := ui.Drop[DragTaskPayload](colBox); dropped && payload.FromStatus != col.Status {
 		w.MoveOrReorderTaskToSlot(payload.TaskID, col.Status, 0)
+		motion.drag.recordDrop(col.Status, true)
 	}
+	colBox.Draw(func(p *ui.Painter, r ui.Rect) {
+		glow := float32(motion.drag.colGlow[colIdx].val)
+		paintColumnAuraFill(p, tk, r, colAccent, glow, motion.drag.hoverPointerY)
+	})
+	colBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
+		glow := float32(motion.drag.colGlow[colIdx].val)
+		paintColumnAuraBorder(p, tk, r, colAccent, glow)
+	})
 	colBox.Children(func() {
 		uiRowBetween(c, 12, func() {
 			uiRow(c, 12, func() {
@@ -151,6 +162,8 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 
 		scrollBox := ui.Scroll(c.Key("col-scroll-" + w.activeProjectID + "-" + string(col.Status))).Grow(1).Basis(0).AlignSelf(ui.Stretch)
 		cardEls := make([]ui.Element, len(tasks))
+		visEls := make([]ui.Element, len(tasks))
+		cardSlots := make([]boardCardSlotMeta, len(tasks))
 		scrollBox.Children(func() {
 			ui.Grid(c.Key("col-cards-"+w.activeProjectID+"-"+string(col.Status))).Columns(1).Gap(16).AlignSelf(ui.Stretch).Children(func() {
 				for idx, task := range tasks {
@@ -158,38 +171,74 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 					cardEls[idx] = card
 					launching := w.taskFlight.sourceID == task.ID && w.detailModalOpen() && !w.taskFlight.open
 					hide := w.taskFlight.captureCard(card, task.ID, launching)
-					visual := motion.present(c, card, task, idx, tk.Dark, w.selectedTaskID == task.ID, hide)
-					if launching && visual.W > 0 {
+					visEls[idx], cardSlots[idx] = motion.prepareCard(c, card, task, idx, tk, w.selectedTaskID == task.ID, hide, now)
+					if launching && cardSlots[idx].visual.W > 0 {
 						f := &w.taskFlight
-						f.sourceTitle.X += visual.X - f.source.X
-						f.sourceTitle.Y += visual.Y - f.source.Y
-						f.source = visual
+						f.sourceTitle.X += cardSlots[idx].visual.X - f.source.X
+						f.sourceTitle.Y += cardSlots[idx].visual.Y - f.source.Y
+						f.source = cardSlots[idx].visual
 					}
 				}
 			}).Padding(8, 0)
 		})
 		overPayload, isOver := ui.DragOver[DragTaskPayload](scrollBox)
 		dropPayload, isDropped := ui.Drop[DragTaskPayload](scrollBox)
+		if colOver && colOverPayload.FromStatus != col.Status {
+			_, py, _ := colBox.PointerPosition()
+			motion.drag.hoverStatus = col.Status
+			motion.drag.hoverSlot = 0
+			motion.drag.hoverCrossCol = true
+			motion.drag.hoverPointerY = colBox.Bounds().Y + py
+			motion.drag.hoverColHas[colIdx] = true
+			motion.drag.hoverSlotShow[colIdx] = true
+			motion.drag.hoverSlotY[colIdx] = boardInsertionLineY(scrollBox.Bounds(), cardEls, 0)
+		}
 		if isOver || isDropped {
 			_, py, _ := scrollBox.PointerPosition()
-			slot := boardInsertionSlot(cardEls, scrollBox.Bounds().Y+py)
+			pointerWinY := scrollBox.Bounds().Y + py
+			slot := boardInsertionSlot(cardEls, pointerWinY)
 			if isDropped {
+				moved := dropPayload.FromStatus != col.Status
+				if !moved {
+					if di := slices.IndexFunc(tasks, func(t model.Task) bool { return t.ID == dropPayload.TaskID }); di >= 0 && slot != di && slot != di+1 {
+						moved = true
+					}
+				}
 				w.MoveOrReorderTaskToSlot(dropPayload.TaskID, col.Status, slot)
+				motion.drag.recordDrop(col.Status, moved)
 			} else {
 				show := true
+				hoverHome := false
 				if overPayload.FromStatus == col.Status {
 					if di := slices.IndexFunc(tasks, func(t model.Task) bool { return t.ID == overPayload.TaskID }); di >= 0 && (slot == di || slot == di+1) {
 						show = false
+						hoverHome = true
 					}
 				} else {
-					colBox.Background(tk.Fill)
+					motion.drag.hoverCrossCol = true
+					motion.drag.hoverColHas[colIdx] = true
 				}
+				motion.drag.hoverStatus = col.Status
+				motion.drag.hoverSlot = slot
+				motion.drag.hoverOwnHome = hoverHome
+				motion.drag.hoverPointerY = pointerWinY
 				if show {
-					accent, rad := tk.Primary, tk.BorderRadius
-					scrollBox.DrawOver(func(p *ui.Painter, r ui.Rect) { paintBoardInsertionIndicator(p, accent, rad, r, cardEls, slot) })
+					motion.drag.hoverSlotShow[colIdx] = true
+					motion.drag.hoverSlotY[colIdx] = boardInsertionLineY(scrollBox.Bounds(), cardEls, slot)
 				}
 			}
 		}
+		for idx, slotInfo := range cardSlots {
+			motion.finalizeCard(c, cardEls[idx], visEls[idx], slotInfo, col.Status, idx, tasks, tk)
+		}
+		scrollBox.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			vis := float32(motion.drag.slotVis[colIdx].val)
+			if vis <= 0.005 {
+				return
+			}
+			lineY := float32(motion.drag.slotY[colIdx].val)
+			paintBoardInsertionBeam(p, tk, colAccent, r, cardEls, lineY, vis, motion.drag.cardH)
+		})
 
 		ui.Row(c).Padding(16, 0, 0, 0).Gap(8).AlignItems(ui.Center).AlignSelf(ui.Stretch).Children(func() {
 			qv := w.quickTaskTitles[col.Status]
@@ -210,25 +259,24 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 	})
 }
 
-// The layout slots survive a drag. The id of a presentation changes on drop
-// so a same-column drop can also take over from the pointer's last position.
+// The layout slots survive a drag. While a card is dragged or settling back
+// into its destination, the top-level drag overlay owns its visual flight so
+// layout/hit-testing stay rock-solid and non-drag quick moves keep their path.
 type boardCardMatch struct{ project, task string }
 type boardCardKey struct {
-	task    string
-	preview bool
+	task string
 }
 type boardMotion struct {
-	columns                         [3][]model.Task
-	locations                       map[string]model.Status
-	previous                        map[string]model.Status
-	changed                         bool
-	press, offset                   ui.Point
-	dragID                          string
-	dragging, wasDragging, keyboard bool
+	columns   [3][]model.Task
+	locations map[string]model.Status
+	previous  map[string]model.Status
+	changed   bool
+	keyboard  bool
+	drag      boardDragState
 }
 
-func (m *boardMotion) begin(cols [3][]model.Task) {
-	m.wasDragging, m.dragging = m.dragging, false
+func (m *boardMotion) begin(cols [3][]model.Task, now time.Time) {
+	m.drag.beginFrame(now)
 	m.previous = m.locations
 	changed := m.locations == nil
 	for i := range cols {
@@ -246,13 +294,8 @@ func (m *boardMotion) begin(cols [3][]model.Task) {
 	}
 }
 
-func (m *boardMotion) finish(c *ui.Context) {
-	if m.wasDragging && !m.dragging {
-		// Keep the preview identity for the hand-off frame only.
-		c.Invalidate()
-	} else if !m.dragging {
-		m.dragID = ""
-	}
+func (m *boardMotion) finish(c *ui.Context, now time.Time) {
+	m.drag.finishFrame(c, now)
 }
 
 type boardPresentation struct {
@@ -261,20 +304,40 @@ type boardPresentation struct {
 	width, height                    float32
 }
 
-func (m *boardMotion) present(c *ui.Context, card ui.Element, task model.Task, index int, dark, selected, hide bool) ui.Rect {
+type boardCardSlotMeta struct {
+	layer    *boardPresentation
+	task     model.Task
+	visual   ui.Rect
+	dragging bool
+	owned    bool
+	hide     bool
+	refresh  bool
+	moving   bool
+	crossCol bool
+}
+
+func (m *boardMotion) prepareCard(c *ui.Context, card ui.Element, task model.Task, index int, tk *uiTokens, selected, hide bool, now time.Time) (ui.Element, boardCardSlotMeta) {
 	card.ObserveInput(func(e ui.InputEvent) {
 		if e.Kind == ui.InputPointerDown && e.Button == 0 {
-			m.press = ui.Point{X: e.X, Y: e.Y}
+			m.drag.press = ui.Point{X: e.X, Y: e.Y}
+			m.drag.hasPress = true
 		}
 	})
 	dragging := card.Dragging()
 	if dragging {
-		x, y, _ := card.PointerPosition()
-		m.dragID, m.dragging = task.ID, true
-		m.offset = ui.Point{X: x - m.press.X, Y: y - m.press.Y}
+		m.drag.observeDrag(c, card, task, selected, now)
 	}
-	preview := dragging || m.wasDragging && m.dragID == task.ID
-	v := motionDecoration(c.Key(boardCardKey{task.ID, preview})).ColumnStart(1).RowStart(index + 1).AlignSelf(ui.Stretch)
+	owned := m.drag.ownsVisual(task.ID)
+	if owned && !dragging {
+		if hide {
+			m.drag.cancelLanding()
+			owned = false
+		} else {
+			m.drag.recordLandingTarget(c, card, task, selected)
+		}
+	}
+
+	v := motionDecoration(c.Key(boardCardKey{task.ID})).ColumnStart(1).RowStart(index + 1).AlignSelf(ui.Stretch)
 	layer := ui.Local(card, "card-layer", func() boardPresentation { return boardPresentation{} })
 	duration := pick(m.keyboard, 165*time.Millisecond, 220*time.Millisecond)
 	tr := ui.ElementTransition{Position: true, Duration: duration, Ease: ui.EaseInOut,
@@ -283,7 +346,8 @@ func (m *boardMotion) present(c *ui.Context, card ui.Element, task model.Task, i
 	if !existed {
 		tr.Ease = arrivingEase
 	}
-	if existed && prev != task.Status || m.dragID == task.ID && !preview && v.LayoutBounds().W == 0 {
+	crossCol := existed && prev != task.Status
+	if crossCol {
 		tr.Duration, tr.Ease, tr.Fly, tr.Enter = pick(m.keyboard, 210*time.Millisecond, 290*time.Millisecond), continuityEase, true, nil
 	}
 	if c.Preferences().ReduceMotion {
@@ -291,43 +355,81 @@ func (m *boardMotion) present(c *ui.Context, card ui.Element, task model.Task, i
 	} else {
 		tr.Match, tr.Fly, tr.ScaleContent = boardCardMatch{task.ProjectID, task.ID}, true, true
 	}
-	if preview {
-		// MyGo paints its own drag image. Register that image's geometry as
-		// the source of the drop, without painting another moving card.
-		v.Left(m.offset.X).Top(m.offset.Y)
-		tr.Duration, tr.Position, tr.Colors, tr.Fly, tr.Enter, tr.Exit = -1, false, true, false, nil, nil
+	if owned {
+		// The drag overlay owns the floating/landing presentation; disable
+		// MyGo's ElementTransition on this slot so the two never fight.
+		tr = ui.ElementTransition{Duration: -1}
 	}
 	v.Transition(tr)
-	if hide {
-		return v.Bounds()
-	}
-	// At rest paint the controls directly. Refresh the presentation when the
-	// model or its appearance changes, so a disappearing card can leave with
-	// its last image even though its input tree is already gone.
+
 	b := card.LayoutBounds()
 	hovered, focused := card.Hovered(), card.FocusVisible()
 	refresh := m.changed || layer.width != b.W || layer.height != b.H ||
-		layer.dark != dark || layer.selected != selected || layer.hovered != hovered || layer.focused != focused
-	layer.width, layer.height, layer.dark, layer.selected, layer.hovered, layer.focused = b.W, b.H, dark, selected, hovered, focused
-	moving := v.Transitioning()
-	project := !dragging && (refresh || moving || preview)
-	if project {
-		card.Effect(&layer.motionLayer)
-		c.AnimationFrame()
-	}
-	v.Draw(func(p *ui.Painter, r ui.Rect) {
-		if m.dragging && m.dragID == task.ID {
-			return
-		}
-		// MyGo uses this same drawing for an inert exit or flight source.
-		if col, ok := m.locations[task.ID]; project || !ok || col != task.Status {
-			layer.draw(p, r)
-		}
-	})
+		layer.dark != tk.Dark || layer.selected != selected || layer.hovered != hovered || layer.focused != focused
+	layer.width, layer.height, layer.dark, layer.selected, layer.hovered, layer.focused = b.W, b.H, tk.Dark, selected, hovered, focused
+	moving := !owned && v.Transitioning()
 	if moving {
 		v.ZIndex(1)
 	}
-	return v.Bounds()
+	return v, boardCardSlotMeta{
+		layer:    layer,
+		task:     task,
+		visual:   v.Bounds(),
+		dragging: dragging,
+		owned:    owned,
+		hide:     hide,
+		refresh:  refresh,
+		moving:   moving,
+		crossCol: crossCol,
+	}
+}
+
+func (m *boardMotion) finalizeCard(c *ui.Context, card, v ui.Element, s boardCardSlotMeta, status model.Status, index int, tasks []model.Task, tk *uiTokens) {
+	if s.hide {
+		return
+	}
+	if s.owned {
+		// Suppress both inline painting and MyGo's built-in 0.75 drag ghost.
+		card.Effect(&boardDragHideEffect)
+		if s.dragging {
+			accent := boardColumnAccent(tk, status)
+			v.Draw(func(p *ui.Painter, r ui.Rect) {
+				lift := float32(m.drag.lift.val)
+				paintSourceRecess(p, tk, r, accent, lift, m.drag.hoverOwnHome && m.drag.hoverStatus == status)
+			})
+		}
+		return
+	}
+
+	targetNudge := m.drag.cardNudgeTarget(status, index, s.task.ID, tasks)
+	if c.Preferences().ReduceMotion {
+		targetNudge = 0
+	}
+	nudgeY := card.AnimateTo("drag-nudge", targetNudge, boardDragNudgeSpring)
+	nudged := abs32(nudgeY) > 0.05
+
+	project := s.refresh || s.moving || nudged
+	if project {
+		card.Effect(&s.layer.motionLayer)
+		c.AnimationFrame()
+	}
+	v.Draw(func(p *ui.Painter, r ui.Rect) {
+		if m.drag.ownsVisual(s.task.ID) {
+			return
+		}
+		// MyGo uses this same drawing for an inert exit or flight source.
+		if col, ok := m.locations[s.task.ID]; project || !ok || col != s.task.Status {
+			drawRect := r
+			if nudged {
+				drawRect.Y += nudgeY
+			}
+			if s.moving && s.crossCol && !c.Preferences().ReduceMotion {
+				shadowInk := pick(tk.Dark, ui.RGB(0, 0, 0), ui.RGB(15, 23, 42))
+				p.Shadow(drawRect, 16, 0, 10, 24, -2, shadowInk.Alpha(pick(tk.Dark, float32(0.34), 0.09)))
+			}
+			s.layer.draw(p, drawRect)
+		}
+	})
 }
 
 func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, indexInCol, colCount int) ui.Element {
@@ -336,9 +438,6 @@ func (w *Workbench) renderTaskCard(c *ui.Context, tk *uiTokens, t model.Task, in
 		Focusable().Label("任务卡片 " + t.Title).Drag(DragTaskPayload{TaskID: t.ID, FromStatus: t.Status})
 	if selected {
 		card.InsetShadow(0, 0, 0, 2, tk.Primary)
-	}
-	if card.Dragging() {
-		card.Opacity(0.55)
 	}
 	if !w.detailModalOpen() && w.taskDetailRestoreFocusID == t.ID {
 		card.Focus(ui.FocusOptions{PreventScroll: true})
@@ -477,37 +576,6 @@ func boardInsertionSlot(cardEls []ui.Element, pointerWinY float32) int {
 		}
 	}
 	return len(cardEls)
-}
-
-func paintBoardInsertionIndicator(p *ui.Painter, accent ui.Color, radius float32, r ui.Rect, cardEls []ui.Element, slot int) {
-	p.Clip(r, 0, func() {
-		x, w := r.X+10, max(r.W-20, 40)
-		if len(cardEls) == 0 {
-			sr := ui.Rect{X: x, Y: r.Y + 12, W: w, H: 48}
-			p.Fill(sr, accent.Alpha(0.08), radius)
-			p.StrokeDashed(sr, accent.Alpha(0.75), radius, 1.5)
-			return
-		}
-		if b0 := cardEls[0].Bounds(); b0.W > 0 {
-			x, w = b0.X, b0.W
-		}
-		var lineY float32
-		switch {
-		case slot <= 0:
-			lineY = cardEls[0].Bounds().Y - 6
-		case slot >= len(cardEls):
-			b := cardEls[len(cardEls)-1].Bounds()
-			lineY = b.Y + b.H + 6
-		default:
-			prev, next := cardEls[slot-1].Bounds(), cardEls[slot].Bounds()
-			lineY = (prev.Y + prev.H + next.Y) / 2
-		}
-		lineY = max(r.Y+5, min(r.Y+r.H-5, lineY))
-		p.Fill(ui.Rect{X: x, Y: lineY - 5, W: w, H: 10}, accent.Alpha(0.16), 5)
-		p.Fill(ui.Rect{X: x + 4, Y: lineY - 1.5, W: max(w-8, 0), H: 3}, accent, 1.5)
-		p.Fill(ui.Rect{X: x, Y: lineY - 4, W: 8, H: 8}, accent, 4)
-		p.Fill(ui.Rect{X: x + w - 8, Y: lineY - 4, W: 8, H: 8}, accent, 4)
-	})
 }
 
 func quickMoveIsLeft(from, to model.Status) bool { return columnOrder(to) < columnOrder(from) }
