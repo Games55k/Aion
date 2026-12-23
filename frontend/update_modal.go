@@ -92,7 +92,7 @@ func (w *Workbench) renderUpdateModal(c *ui.Context, tk *uiTokens) {
 	showNotes := !info.IsDev && curVer != "" && info.CanSelfUpdate && !busyOrReady && info.Status != UpdateError && availVer != "" && notes != ""
 
 	width := pick(info.Status == UpdateError && availVer != "", float32(560), pick(showNotes, float32(520), 460))
-	uiDialogShell(c.Key("update-modal"), &w.updateModalOpen, width, func(panel ui.Element) {
+	uiDialogShell(c.Key("update-modal"), &w.updateModalOpen, modalProps{Width: width}, func(panel ui.Element) {
 		h := w.hostSnapshot()
 		canCheck, canOpenURL := h.CheckForUpdates != nil, h.OpenURL != nil
 		hdr := resolveUpdateModalHeader(info, curVer, availVer, instVer, tk)

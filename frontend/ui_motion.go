@@ -34,6 +34,37 @@ func fadeTransition() ui.ElementTransition {
 	return ui.ElementTransition{Colors: true, Animation: &reducedFade, Enter: &ui.Motion{}, Exit: &ui.Motion{}}
 }
 
+func layoutDialogBackdrop(c *ui.Context, backdrop ui.Element, anchor *ui.Rect) {
+	const padX, padY = 16, 32
+	if anchor == nil {
+		backdrop.Padding(padY, padX)
+		return
+	}
+	if c.Preferences().ReduceMotion {
+		backdrop.Padding(padY, padX).Transition(fadeTransition())
+		return
+	}
+	// Hint at the source without making the form travel across a wide window.
+	const maxX, maxY, scale = 18, 14, .945
+	width, height := c.Size()
+	dx, dy := float32(0), float32(8)
+	if anchor.W > 0 {
+		dx = min(maxX, max(-maxX, (anchor.X+anchor.W/2-width/2)*.04))
+		dy = min(maxY, max(-maxY, (anchor.Y+anchor.H/2-height/2)*.04))
+	}
+	// DialogBase adds the panel and backdrop together. Animate their common
+	// root and extend its edges so the mask still takes clicks in every corner.
+	x := (width*(1-scale)/2 + maxX) / scale
+	y := (height*(1-scale)/2 + maxY) / scale
+	backdrop.Left(-x).Right(-x).Top(-y).Bottom(-y).Padding(padY+y, padX+x)
+	backdrop.Transition(ui.ElementTransition{
+		Colors: true, Duration: 220 * time.Millisecond, Ease: continuityEase,
+		ExitDuration: 135 * time.Millisecond, ExitEase: ui.EaseInOut,
+		Enter: &ui.Motion{X: dx, Y: dy, Scale: scale},
+		Exit:  &ui.Motion{X: dx / 2, Y: dy / 2, Scale: .975},
+	})
+}
+
 // A motionLayer lets a passive element present the live controls in another
 // element. MyGo normally hit-tests a Fly at its painted position. Only the
 // presentation flies here; input, labels, focus and drag slots stay in layout.

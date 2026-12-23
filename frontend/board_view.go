@@ -67,6 +67,7 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 					// A pending task draft can block the switch.
 					if doubleClicked && w.activeProjectID == ap.ID {
 						w.OpenEditProjectModal(ap)
+						w.projectModalAnchor = pill.Bounds()
 					}
 				}
 				if p.Archived {

@@ -106,8 +106,14 @@ func (w *Workbench) renderProjectCard(c *ui.Context, tk *uiTokens, p model.Proje
 }
 
 func (w *Workbench) renderProjectModal(c *ui.Context, tk *uiTokens) {
+	if !w.projectModalOpen {
+		return
+	}
 	editing := w.projectModalEditID != ""
-	uiModal(c, &w.projectModalOpen, modalProps{Title: pick(editing, "编辑项目", "新建项目"), Width: 480, OkText: pick(editing, "保存修改", "创建项目"), CancelText: "取消"}, func() {
+	uiModal(c.Key("project-modal"), &w.projectModalOpen, modalProps{
+		Title: pick(editing, "编辑项目", "新建项目"), Width: 480, MotionOrigin: &w.projectModalAnchor,
+		OkText: pick(editing, "保存修改", "创建项目"), CancelText: "取消",
+	}, func() {
 		uiCol(c, 14, func() {
 			uiAlertIf(w.projectModalErr != "", c.Key("project-modal-err"), w.projectModalErr, alertProps{Type: alertError})
 			name := uiFieldInput(c.Key("project-modal-name-sec"), tk, "项目名称 *", &w.projectModalName, inputProps{

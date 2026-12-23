@@ -129,6 +129,7 @@ func IsImageAttachment(att model.Attachment) bool {
 
 type projectModalState struct {
 	projectModalOpen, projectModalSelectName               bool
+	projectModalAnchor                                     ui.Rect
 	projectModalEditID, projectModalName, projectModalDesc string
 	projectModalIcon, projectModalErr                      string
 }

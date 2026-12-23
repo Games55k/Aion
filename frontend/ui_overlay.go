@@ -127,20 +127,21 @@ type modalProps struct {
 	Title, OkText, CancelText, CloseLabel string
 	Width                                 float32
 	OkDisabled                            bool
+	MotionOrigin                          *ui.Rect // nil for no transition, empty for a centered entrance
 }
 
-func uiDialogShell(c *ui.Context, open *bool, width float32, content func(panel ui.Element)) {
+func uiDialogShell(c *ui.Context, open *bool, props modalProps, content func(panel ui.Element)) {
 	tk := tokensOf(c)
 	ui.DialogBase(c, open, func(backdrop, panel ui.Element) {
-		backdrop.Padding(32, 16).Background(tk.BgContainer.Alpha(0.6))
-		tk.Elevate(panel.Width(pick(width == 0, float32(520), width)).MaxWidthPercent(100).MaxHeightPercent(100).Radius(24).Clip().Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize), boxShadow)
+		layoutDialogBackdrop(c, backdrop.Background(tk.BgContainer.Alpha(0.6)), props.MotionOrigin)
+		tk.Elevate(panel.Width(pick(props.Width == 0, float32(520), props.Width)).MaxWidthPercent(100).MaxHeightPercent(100).Radius(24).Clip().Background(tk.BgElevated).TextColor(tk.Text).FontSize(tk.FontSize), boxShadow)
 		content(panel)
 	})
 }
 
 func uiModal(c *ui.Context, open *bool, p modalProps, content, onOk func()) {
 	tk := tokensOf(c)
-	uiDialogShell(c, open, p.Width, func(panel ui.Element) {
+	uiDialogShell(c, open, p, func(panel ui.Element) {
 		panel.Children(func() {
 			if p.Title != "" {
 				ui.Row(c).MinHeight(56).Padding(20, 64, 12, 24).Children(func() { ui.Text(c, p.Title).FontSize(18).FontWeight(700) })
