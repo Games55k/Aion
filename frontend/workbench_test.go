@@ -1237,17 +1237,19 @@ func TestThirdReviewDeletedProjectImagesMustLeaveCache(t *testing.T) {
 	}
 }
 
-// Regression: hovering a project switcher pill previously expanded its width with an edit icon, causing sibling pills to wrap and shifting the Kanban board vertically.
+// Hovering and selecting a project must keep the pills in place for the second click.
 func TestSidebarProjectHoverActions(t *testing.T) {
-	dataDir := t.TempDir()
-	_, wb, tt := openTestWorkbench(t, dataDir, Host{})
+	_, wb, tt := openTestWorkbench(t, t.TempDir(), Host{})
+	tt.SetSize(960, 620)
+	const secondName = "第二个项目.dev"
 	wb.OpenCreateProjectModal()
 	wb.projectModalName = "测试项目"
 	wb.SubmitProjectModal()
 	firstID := wb.activeProjectID
 	wb.OpenCreateProjectModal()
-	wb.projectModalName = "第二个项目"
+	wb.projectModalName = secondName
 	wb.SubmitProjectModal()
+	secondID := wb.activeProjectID
 	wb.SelectProject(firstID)
 	_, err := wb.QuickCreateTask(model.Planned, "任务 1")
 	if err != nil {
@@ -1255,35 +1257,56 @@ func TestSidebarProjectHoverActions(t *testing.T) {
 	}
 	tt.Frame()
 
-	siblingBefore, ok := tt.Find("第二个项目")
-	if !ok {
-		t.Fatal("could not find 第二个项目 before hover")
-	}
-	colBefore, ok := tt.Find("看板列 计划")
-	if !ok {
-		t.Fatal("could not find 看板列 计划 before hover")
-	}
-
-	// Move pointer over the first project pill and verify zero horizontal/vertical layout shift.
-	rect, found := tt.Find("测试项目")
-	if !found {
-		t.Fatal("could not find 测试项目 in accessibility tree")
-	}
+	siblingBefore := motionRect(t, tt, secondName)
+	colBefore := motionRect(t, tt, "看板列 计划")
+	rect := motionRect(t, tt, "测试项目")
 	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
 	tt.Frame()
 
-	siblingAfter, _ := tt.Find("第二个项目")
-	colAfter, _ := tt.Find("看板列 计划")
+	siblingAfter := motionRect(t, tt, secondName)
+	colAfter := motionRect(t, tt, "看板列 计划")
 	if siblingAfter != siblingBefore || colAfter != colBefore {
 		t.Fatalf("hovering project pill caused layout shift: sibling %v->%v col %v->%v", siblingBefore, siblingAfter, colBefore, colAfter)
 	}
 
-	// Verify clicking the hover edit action works.
-	if err := tt.Click("编辑项目: 测试项目"); err != nil {
-		t.Fatalf("click edit project icon: %v", err)
+	if tt.HasText("编辑项目: 测试项目") {
+		t.Fatal("hover should not replace progress with an edit button")
 	}
-	if !wb.projectModalOpen || wb.projectModalEditID != wb.activeProjectID {
-		t.Fatalf("expected project modal open for %s, got open=%v editID=%s", wb.activeProjectID, wb.projectModalOpen, wb.projectModalEditID)
+
+	// Use the same pointer position across the first click's board refresh.
+	doubleClick := func(label, id string) {
+		t.Helper()
+		r := motionRect(t, tt, label)
+		x, y := r.X+r.W/2, r.Y+r.H/2
+		tt.ClickAt(x, y)
+		if wb.activeProjectID != id || wb.projectModalOpen {
+			t.Fatalf("first click should only select %s, got active=%s open=%v", id, wb.activeProjectID, wb.projectModalOpen)
+		}
+		tt.Advance(100 * time.Millisecond)
+		if after := motionRect(t, tt, label); after != r {
+			t.Fatalf("%q moved between clicks: %v -> %v", label, r, after)
+		}
+		tt.ClickAt(x, y)
+		if !wb.projectModalOpen || wb.projectModalEditID != id {
+			t.Fatalf("second click should edit %s, got open=%v editID=%s", id, wb.projectModalOpen, wb.projectModalEditID)
+		}
+	}
+	doubleClick("0/1", firstID)
+	tt.Type("取消的修改")
+	if wb.projectModalName != "取消的修改" {
+		t.Fatalf("expected the whole name to be selected on open, got %q after typing", wb.projectModalName)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if wb.projectModalOpen || wb.projectNames[firstID] != "测试项目" {
+		t.Fatal("Escape should close the editor without renaming the project")
+	}
+
+	doubleClick(secondName, secondID)
+	tt.Type("新")
+	tt.Type("名称")
+	tt.Key(0, ui.KeyEnter)
+	if wb.projectModalOpen || wb.projectNames[secondID] != "新名称" || wb.projectNames[firstID] != "测试项目" {
+		t.Fatalf("typing should replace the selected name only once and Enter should save it, got %v", wb.projectNames)
 	}
 }
 

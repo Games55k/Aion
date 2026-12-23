@@ -3,6 +3,7 @@ package frontend
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"aion/backend/model"
 
@@ -109,11 +110,16 @@ func (w *Workbench) renderProjectModal(c *ui.Context, tk *uiTokens) {
 	uiModal(c, &w.projectModalOpen, modalProps{Title: pick(editing, "编辑项目", "新建项目"), Width: 480, OkText: pick(editing, "保存修改", "创建项目"), CancelText: "取消"}, func() {
 		uiCol(c, 14, func() {
 			uiAlertIf(w.projectModalErr != "", c.Key("project-modal-err"), w.projectModalErr, alertProps{Type: alertError})
-			uiField(c.Key("project-modal-name-sec"), tk, "项目名称 *", func() {
-				onChange(&w.projectModalName, func() {
-					onSubmit(uiInput(c, &w.projectModalName, inputProps{Placeholder: "输入项目名称（例如：Aion 桌面端研发）", Invalid: w.projectModalErr != "" && strings.TrimSpace(w.projectModalName) == ""}).Label("项目名称输入框"), func() { w.SubmitProjectModal() })
-				}, func() { w.projectModalErr = "" })
-			})
+			name := uiFieldInput(c.Key("project-modal-name-sec"), tk, "项目名称 *", &w.projectModalName, inputProps{
+				Placeholder: "输入项目名称（例如：Aion 桌面端研发）",
+				Invalid:     w.projectModalErr != "" && strings.TrimSpace(w.projectModalName) == "",
+			}, "项目名称输入框")
+			if w.projectModalSelectName {
+				name.Focus().SetTextSelection(0, utf8.RuneCountInString(w.projectModalName))
+				w.projectModalSelectName = false
+			}
+			onChanged(name, func() { w.projectModalErr = "" })
+			onSubmit(name, func() { w.SubmitProjectModal() })
 			uiField(c.Key("project-modal-icon-sec"), tk, "项目图标", func() {
 				ui.Row(c).Gap(6).Wrap().AlignSelf(ui.Stretch).Children(func() {
 					for _, opt := range ProjectIconOptions {

@@ -128,7 +128,7 @@ func IsImageAttachment(att model.Attachment) bool {
 }
 
 type projectModalState struct {
-	projectModalOpen                                       bool
+	projectModalOpen, projectModalSelectName               bool
 	projectModalEditID, projectModalName, projectModalDesc string
 	projectModalIcon, projectModalErr                      string
 }
@@ -1247,7 +1247,7 @@ func (w *Workbench) OpenCreateProjectModal() {
 func (w *Workbench) OpenEditProjectModal(p model.Project) {
 	if !w.IsRestoring() {
 		w.projectModalState = projectModalState{
-			projectModalOpen: true, projectModalEditID: p.ID, projectModalName: p.Name,
+			projectModalOpen: true, projectModalSelectName: true, projectModalEditID: p.ID, projectModalName: p.Name,
 			projectModalDesc: p.Description, projectModalIcon: textOr(strings.TrimSpace(p.Icon), "folder"),
 		}
 	}

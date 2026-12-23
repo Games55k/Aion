@@ -41,30 +41,33 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 				uiClickIcon(c.Key("board-all-projects"), iconLayoutGrid(), actionIconProps{Title: "所有项目"}, func() { w.NavigateTo(NavAllProjects) })
 				for _, ap := range w.activeProjects {
 					active, sum := ap.ID == p.ID, w.projectSummaries[ap.ID]
-					pill := ui.Row(c.Key("board-proj-wrap-"+ap.ID)).Height(36).Padding(0, 10, 0, 14).Gap(6).Radius(40).AlignItems(ui.Center)
-					hovered := pill.Hovered()
-					if active || hovered {
+					pill := ui.ButtonBase(c.Key("board-proj-"+ap.ID)).Height(36).Padding(0, 10, 0, 14).Gap(6).Radius(40).
+						Cursor(ui.CursorPointer).Label(ap.Name)
+					uiTooltip(c, pill, "双击编辑项目")
+					highlighted := active || pill.Hovered()
+					if highlighted {
 						pill.Background(tk.FillTertiary)
 					}
+					if active && w.projectsFocusBoard {
+						w.projectsFocusBoard = false
+						pill.Focus()
+					}
 					pill.Children(func() {
-						btn := ui.ButtonBase(c.Key("board-proj-" + ap.ID)).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(ap.Name).
-							TextColor(pick(active || hovered, tk.Text, tk.TextSecondary)).FontWeight(pick(active, 600, 500))
-						if active && w.projectsFocusBoard {
-							w.projectsFocusBoard = false
-							btn.Focus()
-						}
-						btn.Children(func() { ui.Text(c, ap.Name).FontSize(14).SingleLine() })
-						if btn.Clicked() && !active {
-							w.SelectProject(ap.ID)
-						}
-						ui.Box(c).MinWidth(28).Height(28).Center().Shrink(0).Children(func() {
-							cnt := ui.Text(c, strconv.Itoa(sum.Done)+"/"+strconv.Itoa(sum.Total)).Font("monospace").FontSize(13).TextColor(tk.TextSecondary).SingleLine()
-							if hovered {
-								cnt.Opacity(0)
-								onClick(uiActionIcon(c.Key("edit-proj-"+ap.ID), iconPencil(), actionIconProps{Title: "编辑项目: " + ap.Name}).Absolute(), func() { w.OpenEditProjectModal(ap) })
-							}
-						})
+						// Reserve the other weight's width too, so selection cannot wrap the pill between clicks.
+						otherWidth, _ := c.MeasureText(0, ui.Span{Text: ap.Name, Size: 14, Weight: pick(active, 500, 600)})
+						ui.Text(c, ap.Name).FontSize(14).MinWidth(otherWidth).SingleLine().
+							TextColor(pick(highlighted, tk.Text, tk.TextSecondary)).FontWeight(pick(active, 600, 500))
+						ui.Text(c, strconv.Itoa(sum.Done)+"/"+strconv.Itoa(sum.Total)).MinWidth(28).TextAlign(ui.Center).
+							Font("monospace").FontSize(13).TextColor(tk.TextSecondary).SingleLine()
 					})
+					doubleClicked := pill.DoubleClicked()
+					if (pill.Clicked() || doubleClicked) && !active {
+						w.SelectProject(ap.ID)
+					}
+					// A pending task draft can block the switch.
+					if doubleClicked && w.activeProjectID == ap.ID {
+						w.OpenEditProjectModal(ap)
+					}
 				}
 				if p.Archived {
 					uiRow(c, 8, func() {
