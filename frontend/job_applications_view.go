@@ -122,7 +122,8 @@ func (w *Workbench) renderJobFilterBar(c *ui.Context, tk *uiTokens) {
 	resetPage := func() { w.jobPage = 0; w.rebuildJobDerived() }
 	uiRow(c, 8, func() {
 		uiWidthBox(c, 220, func() {
-			onChanged(uiSearchBar(c, &w.jobSearchQuery, searchBarProps{Placeholder: "搜索公司或岗位...", ShortKey: "mod+f", Size: sizeSmall}).Label("搜索投递记录"), resetPage)
+			searchMods, searchKey := w.activePageSearchShortcut()
+			onChanged(uiSearchBar(c, &w.jobSearchQuery, searchBarProps{Placeholder: "搜索公司或岗位...", ShortcutMods: searchMods, ShortcutKey: searchKey, Size: sizeSmall}).Label("搜索投递记录"), resetPage)
 		}).MinWidth(160)
 		uiWidthBox(c, 140, func() {
 			onSelect(c.Key("job-filter-stage"), &w.jobStageFilter, selectProps{Options: jobStageFilterOptions, Placeholder: "全部阶段", Size: sizeSmall}, "筛选阶段", resetPage)

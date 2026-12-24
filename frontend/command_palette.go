@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"aion/backend"
 	"aion/backend/model"
 	"aion/backend/projects"
 
@@ -24,6 +25,7 @@ func (w *Workbench) OpenCommandPalette() {
 	if w.IsRestoring() || w.hasOpenModal() {
 		return
 	}
+	w.CancelRecordingShortcut()
 	w.cmdPaletteOpen, w.cmdPaletteQuery, w.cmdPaletteIndex, w.cmdPaletteNeedFocus = true, "", 0, true
 	if !w.IsBusy() {
 		w.ReloadFocusTasks()
@@ -74,9 +76,9 @@ func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
 		}
 	}
 
-	addCmd("focus", "打开聚焦总览", "focus today home 聚焦 总览 今日", "⌘1", iconTarget(), func() { w.NavigateTo(NavFocus) })
+	addCmd("focus", "打开聚焦总览", "focus today home 聚焦 总览 今日", w.shortcutLabel(backend.ShortcutNavFocus), iconTarget(), func() { w.NavigateTo(NavFocus) })
 	if showProjects {
-		addCmd("projects", "切换到项目工作区", "projects board kanban 项目 看板", "⌘2", iconFolderKanban(), func() { w.SwitchModule("projects") })
+		addCmd("projects", "切换到项目工作区", "projects board kanban 项目 看板", w.shortcutLabel(backend.ShortcutNavProjects), iconFolderKanban(), func() { w.SwitchModule("projects") })
 		addCmd("new-project", "新建项目", "create new project 新建 创建 项目", "", iconFolderPlus(), func() { w.SwitchModule("projects"); w.OpenCreateProjectModal() })
 		addCmd("new-task", "新建任务", "create new task 新建 创建 任务", "", iconPlus(), func() {
 			if len(w.activeProjects) > 0 {
@@ -90,11 +92,11 @@ func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
 		})
 	}
 	if showJobs {
-		addCmd("jobs", "切换到求职工作区", "jobs career applications 求职 投递 面试", "⌘3", iconBriefcase(), func() { w.SwitchModule("job_applications") })
+		addCmd("jobs", "切换到求职工作区", "jobs career applications 求职 投递 面试", w.shortcutLabel(backend.ShortcutNavJobs), iconBriefcase(), func() { w.SwitchModule("job_applications") })
 		addCmd("new-job", "新增求职投递", "create new job application 新增 投递 求职", "", iconPlus(), func() { w.SwitchModule("job_applications"); w.OpenJobCreateModal() })
 	}
 	addCmd("trash", "打开回收站", "trash recycle restore 回收站 恢复", "", iconTrash2(), func() { w.NavigateTo(NavTrash) })
-	addCmd("settings", "打开全局设置", "settings preferences backup mcp 设置 备份", "⌘,", iconSettings(), func() { w.NavigateTo(NavSettings) })
+	addCmd("settings", "打开全局设置", "settings preferences backup mcp 设置 备份", w.shortcutLabel(backend.ShortcutNavSettings), iconSettings(), func() { w.NavigateTo(NavSettings) })
 	addCmd("feedback", "反馈与建议 (GitHub Issues)", "feedback issue bug github 反馈 建议 报错", "", iconMessageSquare(), w.OpenFeedbackPage)
 	addCmd("tour", "开始功能引导", "tour guide quick start onboarding help 功能引导 引导 快速开始 新手 帮助", "", iconSparkles(), w.StartTour)
 
@@ -296,7 +298,7 @@ func (w *Workbench) renderCommandPaletteModal(c *ui.Context, tk *uiTokens) {
 		return
 	}
 	ui.DialogBase(c.Key("command-palette"), &w.cmdPaletteOpen, func(backdrop, panel ui.Element) {
-		if panel.OverlayShortcut(ui.Cmd, ui.KeyK) && !c.ShortcutRepeated() {
+		if mods, key, ok := w.shortcutBinding(backend.ShortcutCommandPalette); ok && panel.OverlayShortcut(mods, key) && !c.ShortcutRepeated() {
 			w.CloseCommandPalette()
 		}
 		backdrop.Padding(72, 16, 32, 16).AlignItems(ui.Center).Justify(ui.Start).Background(mask.Alpha(f.phase))

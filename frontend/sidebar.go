@@ -3,6 +3,7 @@ package frontend
 import (
 	"strconv"
 
+	"aion/backend"
 	"aion/backend/model"
 
 	"github.com/egoist/mygo/ui"
@@ -39,8 +40,9 @@ func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 // theme, on one capsule of glass as high as the nav's.
 func (w *Workbench) renderTopbarTools(c *ui.Context, tk *uiTokens, iconBtn func(key, label, tip string, svg *ui.SVG) ui.Element) {
 	liftGlass(uiRow(c.Key("topbar-tools"), 2, func() {
-		searchBtn := iconBtn("topbar-cmd-palette", "打开全局命令面板", "搜索 ⌘K", iconSearch())
+		searchBtn := iconBtn("topbar-cmd-palette", "打开全局命令面板", "搜索 "+w.shortcutLabel(backend.ShortcutCommandPalette), iconSearch())
 		w.recordTourTarget("topbar-cmd-palette", searchBtn)
+		w.recordTopbarHintTarget("topbar-cmd-palette", searchBtn)
 		f := commandPaletteFlight(c)
 		if f.open && !w.cmdPaletteOpen && !f.executed && !f.fromKeyboard {
 			w.cmdPaletteRestoreFocus = true
@@ -118,6 +120,7 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 		for _, tab := range tabs {
 			btn := ui.ButtonBase(c.Key("top-tab-" + tab.key)).Height(32).PaddingX(10).Gap(4).Radius(40).Center().Shrink(0).Cursor(ui.CursorPointer).Label(tab.label)
 			w.recordTourTarget("top-tab-"+tab.key, btn)
+			w.recordTopbarHintTarget("top-tab-"+tab.key, btn)
 			fg := pick(tab.active || btn.Hovered(), tk.Text, tk.TextSecondary)
 			pressed = pressed || btn.Pressed()
 			if tab.active {

@@ -125,8 +125,12 @@ func TestSettingStorageFailureFeedbackAndRetry(t *testing.T) {
 			w.NavigateTo(NavSettings)
 			drainTestUI(w, queue)
 			tt.Frame()
-			if tc.key == updateCheckPreference || tc.key == modulesPreference {
-				tt.Scroll(500, 300, 0, 800)
+			switch tc.key {
+			case modulesPreference:
+				tt.Scroll(500, 300, 0, 500)
+				tt.Frame()
+			case updateCheckPreference:
+				tt.Scroll(500, 300, 0, 1300)
 				tt.Frame()
 			}
 			if err := app.Close(); err != nil {

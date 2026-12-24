@@ -160,6 +160,8 @@ type WorkbenchSettings struct {
 	Onboarding               OnboardingState
 	OnboardingPresent        bool
 	OnboardingErr            error
+	Shortcuts                map[string]string
+	ShortcutsErr             error
 }
 
 func (s *Settings) LoadWorkbenchSettings(ctx context.Context) WorkbenchSettings {
@@ -168,10 +170,11 @@ func (s *Settings) LoadWorkbenchSettings(ctx context.Context) WorkbenchSettings 
 		UpdateCheckPolicy: DefaultUpdateCheckPolicy(),
 		HiddenModules:     []string{},
 		Onboarding:        OnboardingState{Version: OnboardingVersion, Dismissed: false},
+		Shortcuts:         DefaultShortcuts(),
 	}
-	raw := make(map[string]string, 5)
+	raw := make(map[string]string, 6)
 	err := s.s.Read(ctx, func(tx *sql.Tx) error {
-		_, err := store.QueryRows(ctx, tx, "SELECT key, value FROM settings WHERE key IN ('app.theme', 'app.update_check', 'app.hidden_modules', 'app.board_auto_sort_priority', 'app.onboarding')", func(rows *sql.Rows) (struct{}, error) {
+		_, err := store.QueryRows(ctx, tx, "SELECT key, value FROM settings WHERE key IN ('app.theme', 'app.update_check', 'app.hidden_modules', 'app.board_auto_sort_priority', 'app.onboarding', 'app.shortcuts')", func(rows *sql.Rows) (struct{}, error) {
 			var k, v string
 			err := rows.Scan(&k, &v)
 			raw[k] = v
@@ -180,7 +183,7 @@ func (s *Settings) LoadWorkbenchSettings(ctx context.Context) WorkbenchSettings 
 		return err
 	})
 	if err != nil {
-		res.ThemeErr, res.UpdateCheckErr, res.HiddenModulesErr, res.BoardAutoSortPriorityErr, res.OnboardingErr = err, err, err, err, err
+		res.ThemeErr, res.UpdateCheckErr, res.HiddenModulesErr, res.BoardAutoSortPriorityErr, res.OnboardingErr, res.ShortcutsErr = err, err, err, err, err, err
 		res.Onboarding = OnboardingState{Version: OnboardingVersion, Dismissed: true}
 		return res
 	}
@@ -211,7 +214,51 @@ func (s *Settings) LoadWorkbenchSettings(ctx context.Context) WorkbenchSettings 
 		res.OnboardingPresent = true
 		res.Onboarding, res.OnboardingErr = parseOnboardingState(v)
 	}
+	if v, ok := raw[shortcutsSettingsKey]; ok {
+		res.Shortcuts, res.ShortcutsErr = parseShortcutsSetting(v)
+	}
 	return res
+}
+
+func parseShortcutsSetting(raw string) (map[string]string, error) {
+	return ParseShortcutsJSON(raw)
+}
+
+func (s *Settings) Shortcuts(ctx context.Context) (map[string]string, error) {
+	var raw string
+	var present bool
+	err := s.s.Read(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key=?", shortcutsSettingsKey).Scan(&raw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		present = true
+		return nil
+	})
+	if err != nil {
+		return DefaultShortcuts(), err
+	}
+	if !present {
+		return DefaultShortcuts(), nil
+	}
+	return parseShortcutsSetting(raw)
+}
+
+func (s *Settings) SetShortcuts(ctx context.Context, overrides map[string]string) error {
+	normalized, err := NormalizeShortcutsMap(overrides)
+	if err != nil {
+		return err
+	}
+	defaults := DefaultShortcuts()
+	toStore := make(map[string]string)
+	for _, action := range shortcutActionOrder {
+		if combo := normalized[action]; combo != defaults[action] {
+			toStore[action] = combo
+		}
+	}
+	return s.Set(ctx, shortcutsSettingsKey, toStore)
 }
 
 func (s *Settings) Onboarding(ctx context.Context) (OnboardingState, bool, error) {

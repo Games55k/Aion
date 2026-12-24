@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"aion/backend"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -48,6 +50,7 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 				w.renderSettingsBackupCard(c, tk)
 				w.renderSettingsManualBackupCard(c, tk)
 				w.renderSettingsModulesCard(c, tk)
+				w.renderSettingsShortcutsCard(c, tk)
 				w.renderSettingsMCPCard(c, tk)
 				w.renderSettingsUpdatesCard(c, tk)
 				w.renderSettingsQuickStartCard(c, tk)
@@ -198,6 +201,65 @@ func (w *Workbench) renderSettingsModulesCard(c *ui.Context, tk *uiTokens) {
 				}).Padding(12, 16).Radius(16), tk.FillTertiary)
 			}
 		})
+	})
+}
+
+func (w *Workbench) renderSettingsShortcutsCard(c *ui.Context, tk *uiTokens) {
+	uiCol(c.Key("settings-card-shortcuts"), 12, func() {
+		uiRowBetween(c, 12, func() {
+			uiH2(c, tk, "快捷键")
+			if w.hasCustomShortcuts() {
+				uiClickBtn(c.Key("shortcuts-reset-all"), "恢复默认", buttonProps{Variant: buttonText, Size: sizeSmall, Disabled: w.IsRestoring()}, func() {
+					w.ResetAllShortcuts()
+				})
+			}
+		})
+		uiAlertIf(w.shortcutEditErr != "", c.Key("settings-shortcuts-err"), "快捷键设置失败", alertProps{Type: alertError, Description: w.shortcutEditErr})
+
+		uiCol(c.Key("settings-shortcuts-list"), 0, func() {
+			for i, id := range backend.ShortcutActionOrder() {
+				meta := shortcutMeta(id)
+				if i > 0 {
+					ui.Box(c.Key("shortcut-div-" + id)).FillWidth().Height(1).Background(tk.BorderSecondary)
+				}
+				uiRowBetween(c.Key("shortcut-row-"+id), 16, func() {
+					uiCol(c, 2, func() {
+						ui.Text(c, meta.Title).FontSize(15).FontWeight(500).TextColor(tk.Text).SingleLine()
+						ui.Text(c, meta.Description).FontSize(13).TextColor(tk.TextSecondary).SingleLine()
+					}).Grow(1).MinWidth(0)
+					uiRow(c, 8, func() {
+						if w.isShortcutCustomized(id) {
+							resetBtn := uiButton(c.Key("shortcut-reset-"+id), "重置", buttonProps{Variant: buttonText, Size: sizeSmall, Disabled: w.IsRestoring()}).Label("重置快捷键 " + meta.Title)
+							onClick(resetBtn, func() { w.ResetShortcut(id) })
+						}
+						recording := w.recordingShortcutID == id
+						btn := ui.ButtonBase(c.Key("shortcut-bind-" + id)).Height(30).PaddingX(10).Radius(8).Center().Shrink(0).Cursor(interactiveCursor(w.IsRestoring())).Disabled(w.IsRestoring()).Label("修改快捷键 " + meta.Title)
+						if recording {
+							btn.MinWidth(108).Background(tk.PrimaryBg).Border(1.5, tk.Primary).FocusRing(false)
+							if !btn.Focused() {
+								btn.Focus(ui.FocusOptions{PreventScroll: true})
+							}
+							btn.HandleInput(func(ev ui.InputEvent) bool {
+								return ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputKeyUp || ev.Kind == ui.InputText
+							})
+							btn.Children(func() {
+								ui.Text(c, "请按下快捷键…").FontSize(12.5).FontWeight(500).TextColor(tk.Primary).SingleLine()
+							})
+							onClick(btn, w.CancelRecordingShortcut)
+						} else {
+							btn.MinWidth(68).Background(pick(tk.Dark, tk.FillSecondary, tk.BgElevated)).Border(1, pick(btn.Hovered(), tk.Primary, tk.Border))
+							btn.Children(func() {
+								ui.Text(c, w.shortcutLabel(id)).Font("monospace").FontSize(13).FontWeight(600).TextColor(tk.Text).SingleLine()
+							})
+							uiTooltip(c, btn, "点击后按下新快捷键")
+							onClick(btn, func() { w.StartRecordingShortcut(id) })
+						}
+					}).Shrink(0)
+				}).Padding(10, 0)
+			}
+		}).Padding(8, 16).Radius(16).Background(tk.FillTertiary)
+
+		ui.Text(c, "通用操作：Esc 关闭弹窗与抽屉 · ↑ ↓ 切换列表项 · Enter 确认").FontSize(12.5).TextColor(tk.TextSecondary).Padding(0, 4)
 	})
 }
 

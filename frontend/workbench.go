@@ -286,6 +286,11 @@ type Workbench struct {
 	tourOpenEpoch  uint64
 	tourTargets    map[string]ui.Rect
 
+	shortcuts           map[string]string
+	recordingShortcutID string
+	shortcutEditErr     string
+	topbarHintTargets   map[string]ui.Rect
+
 	themeSetting, backupDirInput                 string
 	themeSegmentIdx                              int
 	themeSweep                                   themeSweepState
@@ -330,6 +335,7 @@ func New(app *backend.App, host Host) *Workbench {
 		jobListState:    jobListState{jobSortBy: jobapplications.SortAppliedDesc, jobPageSize: 20},
 		themeSetting:    ThemeSystem, updateInfo: host.UpdateInfo, mcpInfo: host.MCPInfo,
 		updateCheckEnabled: true, updateCheckIntervalSelect: "24h",
+		shortcuts: backend.DefaultShortcuts(), topbarHintTargets: map[string]ui.Rect{},
 	}
 	w.host.Dispatch = nil
 	w.ReloadAll()
@@ -705,6 +711,7 @@ func (w *Workbench) SelectProject(projectID string) {
 	if !w.canMutate() {
 		return
 	}
+	w.CancelRecordingShortcut()
 	w.cancelTour()
 	if w.activeProjectID != projectID {
 		w.clearBoardCache()
@@ -739,6 +746,7 @@ func (w *Workbench) SwitchModule(modID string) {
 	if w.IsRestoring() || modID == "" || !w.IsModuleVisible(modID) {
 		return
 	}
+	w.CancelRecordingShortcut()
 	w.rememberNavPage(w.navPage)
 	if (w.activeModule == modID && !w.IsGlobalPage()) || w.flushPendingOrRevealDraft() != nil {
 		return
@@ -762,6 +770,7 @@ func (w *Workbench) NavigateTo(page NavPage) {
 	if w.IsRestoring() {
 		return
 	}
+	w.CancelRecordingShortcut()
 	prev := w.navPage
 	w.rememberNavPage(prev)
 	if w.flushPendingOrRevealDraft() != nil {
@@ -1747,6 +1756,9 @@ func (w *Workbench) ReloadSettings() {
 		w.applyBoardFilters()
 	}
 	w.onboarding = ws.Onboarding
+	if ws.ShortcutsErr == nil && len(ws.Shortcuts) > 0 {
+		w.shortcuts = ws.Shortcuts
+	}
 }
 
 func (w *Workbench) applyBackupPolicy(pol backup.Policy) {
@@ -1896,7 +1908,9 @@ func (w *Workbench) RequestRestoreBackup(zipPath string) {
 }
 
 func (w *Workbench) applyRestoredState(res backup.RestoreResult) {
+	w.CancelRecordingShortcut()
 	w.cancelTour()
+	w.shortcuts = backend.DefaultShortcuts()
 	w.lastRestoreResult, w.lastRestoreError, w.backupExportErr, w.attachmentExportErr = &res, "", "", ""
 	clear(w.settingErrors)
 	lockedSet(&w.mu, &w.lastAsyncErr, "")
@@ -1932,6 +1946,7 @@ func (w *Workbench) TriggerRestoreBackup() {
 	}
 	w.confirmRestoreOpen = false
 	if zipPath := strings.TrimSpace(w.pendingRestoreZip); zipPath != "" {
+		w.CancelRecordingShortcut()
 		w.cancelTour()
 		w.taskModalOpen, w.projectModalOpen = false, false
 		w.setRestoring(true)
@@ -1965,26 +1980,30 @@ func (w *Workbench) View(c *ui.Context) {
 	visualDark := w.themeSweep.prepare(c, targetDark)
 	c.SetTheme(pick(visualDark, uiDarkTheme, uiLightTheme))
 	tk := tokensOf(c)
-	onCmd := func(key ui.Key, fn func()) {
-		c.OnWindowShortcut(ui.Cmd, key, func() {
-			if !c.ShortcutRepeated() {
-				w.navigationKeyboard = true
-				fn()
+	if w.recordingShortcutID == "" {
+		onAction := func(actionID string, fn func()) {
+			if mods, key, ok := w.shortcutBinding(actionID); ok {
+				c.OnWindowShortcut(mods, key, func() {
+					if !c.ShortcutRepeated() {
+						w.navigationKeyboard = true
+						fn()
+					}
+				})
 			}
-		})
+		}
+		onNav := func(actionID string, fn func()) {
+			onAction(actionID, func() {
+				if !w.hasOpenModal() {
+					fn()
+				}
+			})
+		}
+		onAction(backend.ShortcutNavSettings, w.OpenSettings)
+		onAction(backend.ShortcutCommandPalette, func() { w.cmdPaletteFromKeyboard = true; w.ToggleCommandPalette() })
+		onNav(backend.ShortcutNavFocus, func() { w.NavigateTo(NavFocus) })
+		onNav(backend.ShortcutNavProjects, func() { w.SwitchModule("projects") })
+		onNav(backend.ShortcutNavJobs, func() { w.SwitchModule("job_applications") })
 	}
-	onNav := func(key ui.Key, fn func()) {
-		onCmd(key, func() {
-			if !w.hasOpenModal() {
-				fn()
-			}
-		})
-	}
-	onCmd(ui.KeyComma, w.OpenSettings)
-	onCmd(ui.KeyK, func() { w.cmdPaletteFromKeyboard = true; w.ToggleCommandPalette() })
-	onNav(ui.Key1, func() { w.NavigateTo(NavFocus) })
-	onNav(ui.Key2, func() { w.SwitchModule("projects") })
-	onNav(ui.Key3, func() { w.SwitchModule("job_applications") })
 	// The topbar floats over the page: pages that scroll as a whole scroll
 	// under its glass, the others start below it.
 	if w.tourActive && !w.isTourActive() {
@@ -1996,6 +2015,11 @@ func (w *Workbench) View(c *ui.Context) {
 		} else {
 			clear(w.tourTargets)
 		}
+	}
+	if w.topbarHintTargets == nil {
+		w.topbarHintTargets = make(map[string]ui.Rect)
+	} else {
+		clear(w.topbarHintTargets)
 	}
 	topHeight := topbarHeight(c)
 	tourPreview := w.isTourPreviewActive()
@@ -2009,6 +2033,9 @@ func (w *Workbench) View(c *ui.Context) {
 		switch e.Kind {
 		case ui.InputKeyDown:
 			w.navigationKeyboard = true
+			if w.recordingShortcutID != "" && !e.Repeat {
+				w.handleShortcutRecordKey(e.Mods, e.Key)
+			}
 		case ui.InputPointerDown:
 			w.navigationKeyboard = false
 		}
@@ -2065,4 +2092,5 @@ func (w *Workbench) View(c *ui.Context) {
 	w.renderCommandPaletteModal(c, tk)
 	w.renderUpdateModal(c, tk)
 	w.renderOnboardingTour(c, tk)
+	w.renderCmdHintOverlay(c, tk)
 }

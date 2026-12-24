@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -423,6 +424,338 @@ func TestBackupExportRestorePreservesOnboardingSetting(t *testing.T) {
 	}
 	ws := dstApp.Settings.LoadWorkbenchSettings(ctx)
 	if ws.OnboardingErr != nil || !ws.OnboardingPresent || ws.Onboarding != want {
+		t.Fatalf("restored LoadWorkbenchSettings mismatch: %+v", ws)
+	}
+}
+
+// NormalizeShortcut canonicalizes valid modifier/key combinations and rejects bare keys, shift-only combos, reserved shortcuts, and malformed inputs.
+func TestNormalizeShortcutValidationAndCanonicalization(t *testing.T) {
+	// Registry helpers return fresh copies in canonical order.
+	order := backend.ShortcutActionOrder()
+	wantOrder := []string{
+		backend.ShortcutNavFocus,
+		backend.ShortcutNavProjects,
+		backend.ShortcutNavJobs,
+		backend.ShortcutNavSettings,
+		backend.ShortcutCommandPalette,
+		backend.ShortcutPageSearch,
+	}
+	if !reflect.DeepEqual(order, wantOrder) {
+		t.Fatalf("ShortcutActionOrder() = %v, want %v", order, wantOrder)
+	}
+	order[0] = "mutated"
+	if backend.ShortcutActionOrder()[0] != backend.ShortcutNavFocus {
+		t.Fatal("ShortcutActionOrder() did not return a fresh copy")
+	}
+	defs := backend.DefaultShortcuts()
+	defs[backend.ShortcutNavFocus] = "alt+9"
+	if backend.DefaultShortcuts()[backend.ShortcutNavFocus] != "mod+1" {
+		t.Fatal("DefaultShortcuts() did not return a fresh copy")
+	}
+
+	validCases := []struct {
+		in   string
+		want string
+	}{
+		{"mod+1", "mod+1"},
+		{"MOD+K", "mod+k"},
+		{"  Shift + Alt + Ctrl + Super + Mod + K  ", "mod+ctrl+alt+shift+super+k"},
+		{"shift+mod+mod+SHIFT+P", "mod+shift+p"},
+		{"mod+,", "mod+,"},
+		{"mod+.", "mod+."},
+		{"mod+/", "mod+/"},
+		{"mod+-", "mod+-"},
+		{"mod+=", "mod+="},
+		{"mod+;", "mod+;"},
+		{"mod+'", "mod+'"},
+		{"mod+[", "mod+["},
+		{"mod+]", "mod+]"},
+		{"mod+\\", "mod+\\"},
+		{"mod+`", "mod+`"},
+		{"alt+Space", "alt+space"},
+		{"ctrl+F1", "ctrl+f1"},
+		{"super+f12", "super+f12"},
+		{"ctrl+c", "ctrl+c"},
+		{"alt+q", "alt+q"},
+	}
+	for _, tc := range validCases {
+		got, err := backend.NormalizeShortcut(tc.in)
+		if err != nil {
+			t.Errorf("NormalizeShortcut(%q) unexpected error: %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("NormalizeShortcut(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Bare keys and shift-only combos must be rejected with the missing-modifier message.
+	for _, raw := range []string{"a", "1", ",", "f1", "space", "shift+a", "SHIFT+F2", "shift+shift+k"} {
+		_, err := backend.NormalizeShortcut(raw)
+		if !errors.Is(err, model.ErrInvalid) || !strings.Contains(err.Error(), "快捷键必须包含 Command / Ctrl / Alt 修饰键") {
+			t.Errorf("NormalizeShortcut(%q) err=%v, want ErrInvalid with modifier message", raw, err)
+		}
+	}
+
+	// Reserved system/editing shortcuts must be rejected even with mixed casing or reordered modifiers.
+	for _, raw := range []string{
+		"mod+c", "mod+v", "mod+x", "mod+a", "mod+z",
+		"mod+shift+z", "SHIFT+MOD+Z", "mod+q", "mod+w", "mod+h", "mod+m",
+	} {
+		_, err := backend.NormalizeShortcut(raw)
+		if !errors.Is(err, model.ErrInvalid) || !strings.Contains(err.Error(), "该快捷键为系统保留快捷键，无法占用") {
+			t.Errorf("NormalizeShortcut(%q) err=%v, want ErrInvalid with reserved message", raw, err)
+		}
+	}
+
+	// Malformed or unsupported tokens must fail with ErrInvalid.
+	for _, raw := range []string{
+		"", "   ", "+", "mod+", "+k", "mod++k", "mod", "mod+shift",
+		"mod+a+b", "mod+enter", "mod+esc", "mod+f0", "mod+f13", "cmd+k",
+	} {
+		if got, err := backend.NormalizeShortcut(raw); !errors.Is(err, model.ErrInvalid) {
+			t.Errorf("NormalizeShortcut(%q) = (%q, %v), want ErrInvalid", raw, got, err)
+		}
+	}
+}
+
+// Shortcuts settings handle defaults, custom round-trips, swaps, conflict rejection, reset to defaults, and lenient degradation consistently across Shortcuts and LoadWorkbenchSettings.
+func TestSettingsShortcutsRoundTripValidationAndDegradation(t *testing.T) {
+	if store.SchemaVersion != 3 {
+		t.Fatalf("SchemaVersion = %d, want 3", store.SchemaVersion)
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	app, err := backend.Open(ctx, backend.Options{DataDir: dir, DisableScheduler: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if app != nil {
+			_ = app.Close()
+		}
+	}()
+
+	// Missing key returns defaults with nil error.
+	wantDefaults := backend.DefaultShortcuts()
+	got, err := app.Settings.Shortcuts(ctx)
+	if err != nil || !reflect.DeepEqual(got, wantDefaults) {
+		t.Fatalf("missing key mismatch: got=%v err=%v", got, err)
+	}
+	ws := app.Settings.LoadWorkbenchSettings(ctx)
+	if ws.ShortcutsErr != nil || !reflect.DeepEqual(ws.Shortcuts, wantDefaults) {
+		t.Fatalf("LoadWorkbenchSettings missing key mismatch: %+v", ws)
+	}
+
+	// Saving custom bindings stores only non-default overrides and round-trips full effective map.
+	if err := app.Settings.SetShortcuts(ctx, map[string]string{
+		backend.ShortcutCommandPalette: "Shift + Mod + P",
+		backend.ShortcutPageSearch:     "ALT+/",
+		backend.ShortcutNavFocus:       "mod+1", // matches default; should not be stored as override
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var stored map[string]string
+	if err := app.Settings.Get(ctx, "app.shortcuts", &stored); err != nil {
+		t.Fatal(err)
+	}
+	wantStored := map[string]string{
+		backend.ShortcutCommandPalette: "mod+shift+p",
+		backend.ShortcutPageSearch:     "alt+/",
+	}
+	if !reflect.DeepEqual(stored, wantStored) {
+		t.Fatalf("stored overrides mismatch: got=%v want=%v", stored, wantStored)
+	}
+	wantCustom := backend.DefaultShortcuts()
+	wantCustom[backend.ShortcutCommandPalette] = "mod+shift+p"
+	wantCustom[backend.ShortcutPageSearch] = "alt+/"
+	got, err = app.Settings.Shortcuts(ctx)
+	if err != nil || !reflect.DeepEqual(got, wantCustom) {
+		t.Fatalf("custom round-trip mismatch: got=%v err=%v", got, err)
+	}
+	ws = app.Settings.LoadWorkbenchSettings(ctx)
+	if ws.ShortcutsErr != nil || !reflect.DeepEqual(ws.Shortcuts, wantCustom) {
+		t.Fatalf("LoadWorkbenchSettings custom mismatch: %+v", ws)
+	}
+
+	// Swapping two actions' bindings in a single call succeeds and round-trips cleanly.
+	if err := app.Settings.SetShortcuts(ctx, map[string]string{
+		backend.ShortcutNavFocus:    "mod+2",
+		backend.ShortcutNavProjects: "mod+1",
+	}); err != nil {
+		t.Fatalf("swap failed: %v", err)
+	}
+	wantSwap := backend.DefaultShortcuts()
+	wantSwap[backend.ShortcutNavFocus] = "mod+2"
+	wantSwap[backend.ShortcutNavProjects] = "mod+1"
+	got, err = app.Settings.Shortcuts(ctx)
+	if err != nil || !reflect.DeepEqual(got, wantSwap) {
+		t.Fatalf("swap round-trip mismatch: got=%v err=%v", got, err)
+	}
+
+	// Conflict rejection (both explicit duplicate and collision with another action's default), unknown action, and reserved combo leave persisted value untouched.
+	badInputs := []map[string]string{
+		{backend.ShortcutNavFocus: "mod+9", backend.ShortcutNavProjects: "MOD+9"},
+		{backend.ShortcutNavFocus: "mod+2"}, // collides with nav_projects default
+		{"unknown_action": "mod+9"},
+		{backend.ShortcutCommandPalette: "mod+c"},
+		{backend.ShortcutCommandPalette: "shift+k"},
+	}
+	for _, in := range badInputs {
+		if err := app.Settings.SetShortcuts(ctx, in); !errors.Is(err, model.ErrInvalid) {
+			t.Errorf("SetShortcuts(%v) err=%v, want ErrInvalid", in, err)
+		}
+	}
+	got, err = app.Settings.Shortcuts(ctx)
+	if err != nil || !reflect.DeepEqual(got, wantSwap) {
+		t.Fatalf("failed writes mutated persisted shortcuts: got=%v err=%v", got, err)
+	}
+
+	// Resetting to defaults stores {} cleanly and returns full default map on read.
+	if err := app.Settings.SetShortcuts(ctx, backend.DefaultShortcuts()); err != nil {
+		t.Fatal(err)
+	}
+	var rawStored map[string]string
+	if err := app.Settings.Get(ctx, "app.shortcuts", &rawStored); err != nil {
+		t.Fatal(err)
+	}
+	if len(rawStored) != 0 {
+		t.Fatalf("expected empty overrides map {}, got %v", rawStored)
+	}
+	got, err = app.Settings.Shortcuts(ctx)
+	if err != nil || !reflect.DeepEqual(got, wantDefaults) {
+		t.Fatalf("reset round-trip mismatch: got=%v err=%v", got, err)
+	}
+
+	// Lenient load ignores unknown future action IDs, invalid/reserved entries, and colliding overrides without returning an error.
+	if err := app.Settings.Set(ctx, "app.shortcuts", map[string]any{
+		"future_action_v9":             "mod+9",
+		backend.ShortcutCommandPalette: "MOD+SHIFT+K",
+		backend.ShortcutPageSearch:     "mod+c", // reserved -> ignored
+		backend.ShortcutNavJobs:        12345,   // non-string -> ignored
+		backend.ShortcutNavFocus:       "mod+2", // collides with untouched nav_projects default -> ignored
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wantLenient := backend.DefaultShortcuts()
+	wantLenient[backend.ShortcutCommandPalette] = "mod+shift+k"
+	got, err = app.Settings.Shortcuts(ctx)
+	if err != nil || !reflect.DeepEqual(got, wantLenient) {
+		t.Fatalf("lenient load mismatch: got=%v err=%v", got, err)
+	}
+	ws = app.Settings.LoadWorkbenchSettings(ctx)
+	if ws.ShortcutsErr != nil || !reflect.DeepEqual(ws.Shortcuts, wantLenient) {
+		t.Fatalf("LoadWorkbenchSettings lenient mismatch: %+v", ws)
+	}
+
+	// Duplicate overrides with cascading collision still produce 6 unique valid bindings.
+	cascading, err := backend.ParseShortcutsJSON(`{"nav_focus":"mod+9","nav_projects":"mod+9","nav_jobs":"mod+2"}`)
+	if err != nil {
+		t.Fatalf("ParseShortcutsJSON cascading unexpected error: %v", err)
+	}
+	wantCascading := backend.DefaultShortcuts()
+	wantCascading[backend.ShortcutNavFocus] = "mod+9"
+	if !reflect.DeepEqual(cascading, wantCascading) {
+		t.Fatalf("cascading collision mismatch: got=%v want=%v", cascading, wantCascading)
+	}
+
+	// Non-object JSON values degrade to defaults with non-nil error without affecting sibling settings.
+	if err := app.Settings.SetTheme(ctx, "dark"); err != nil {
+		t.Fatal(err)
+	}
+	for _, badVal := range []any{12345, nil, []string{"not", "object"}} {
+		if err := app.Settings.Set(ctx, "app.shortcuts", badVal); err != nil {
+			t.Fatal(err)
+		}
+		got, err = app.Settings.Shortcuts(ctx)
+		if err == nil || !reflect.DeepEqual(got, wantDefaults) {
+			t.Fatalf("corrupt value %#v: got=%v err=%v", badVal, got, err)
+		}
+		ws = app.Settings.LoadWorkbenchSettings(ctx)
+		if ws.ShortcutsErr == nil || !reflect.DeepEqual(ws.Shortcuts, wantDefaults) || ws.ThemeErr != nil || ws.Theme != "dark" {
+			t.Fatalf("LoadWorkbenchSettings corrupt value %#v: %+v", badVal, ws)
+		}
+	}
+
+	// Raw malformed JSON degrades cleanly and SetShortcuts recovers cleanly.
+	if err := app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	app = nil
+	u := store.SQLiteFileURL(filepath.Join(dir, "aion.sqlite"))
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO settings(key,value) VALUES('app.shortcuts','{corrupt') ON CONFLICT(key) DO UPDATE SET value=excluded.value`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	app, err = backend.Open(ctx, backend.Options{DataDir: dir, DisableScheduler: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = app.Settings.Shortcuts(ctx)
+	if err == nil || !reflect.DeepEqual(got, wantDefaults) {
+		t.Fatalf("malformed JSON mismatch: got=%v err=%v", got, err)
+	}
+	ws = app.Settings.LoadWorkbenchSettings(ctx)
+	if ws.ShortcutsErr == nil || !reflect.DeepEqual(ws.Shortcuts, wantDefaults) || ws.ThemeErr != nil || ws.Theme != "dark" {
+		t.Fatalf("LoadWorkbenchSettings malformed JSON mismatch: %+v", ws)
+	}
+	if err := app.Settings.SetShortcuts(ctx, map[string]string{backend.ShortcutPageSearch: "mod+/"}); err != nil {
+		t.Fatalf("SetShortcuts recovery failed: %v", err)
+	}
+	got, err = app.Settings.Shortcuts(ctx)
+	wantRecovered := backend.DefaultShortcuts()
+	wantRecovered[backend.ShortcutPageSearch] = "mod+/"
+	if err != nil || !reflect.DeepEqual(got, wantRecovered) {
+		t.Fatalf("recovered shortcuts mismatch: got=%v err=%v", got, err)
+	}
+}
+
+// v3 backup export and restore succeed and preserve app.shortcuts without schema changes.
+func TestBackupExportRestorePreservesShortcutsSetting(t *testing.T) {
+	ctx := context.Background()
+	srcApp, err := backend.Open(ctx, backend.Options{DataDir: t.TempDir(), DisableScheduler: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srcApp.Close()
+
+	if err := srcApp.Settings.SetShortcuts(ctx, map[string]string{
+		backend.ShortcutCommandPalette: "mod+shift+p",
+		backend.ShortcutPageSearch:     "alt+f",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := backend.DefaultShortcuts()
+	want[backend.ShortcutCommandPalette] = "mod+shift+p"
+	want[backend.ShortcutPageSearch] = "alt+f"
+
+	archivePath := filepath.Join(t.TempDir(), "shortcuts-v3.zip")
+	if err := srcApp.Backups.Export(ctx, archivePath); err != nil {
+		t.Fatalf("Export failed: %v", err)
+	}
+
+	dstApp, err := backend.Open(ctx, backend.Options{DataDir: t.TempDir(), DisableScheduler: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dstApp.Close()
+	if _, err := dstApp.Backups.Restore(ctx, archivePath); err != nil {
+		t.Fatalf("Restore failed: %v", err)
+	}
+
+	got, err := dstApp.Settings.Shortcuts(ctx)
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("restored shortcuts mismatch: got=%v err=%v", got, err)
+	}
+	ws := dstApp.Settings.LoadWorkbenchSettings(ctx)
+	if ws.ShortcutsErr != nil || !reflect.DeepEqual(ws.Shortcuts, want) {
 		t.Fatalf("restored LoadWorkbenchSettings mismatch: %+v", ws)
 	}
 }

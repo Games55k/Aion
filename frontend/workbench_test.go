@@ -1920,7 +1920,7 @@ func TestUpdaterSettingsAndHostIntegration(t *testing.T) {
 	if err := tt.Click("设置"); err != nil {
 		t.Fatalf("click 设置: %v", err)
 	}
-	tt.Scroll(500, 300, 0, 500)
+	tt.Scroll(500, 300, 0, 1200)
 	tt.Frame()
 
 	if !tt.HasText("v0.1.0") {
@@ -2024,6 +2024,14 @@ func TestUpdateStateChangeDoesNotWaitForStoreLock(t *testing.T) {
 
 	locked := make(chan struct{})
 	release := make(chan struct{})
+	released := false
+	unlock := func() {
+		if !released {
+			released = true
+			close(release)
+		}
+	}
+	defer unlock()
 	lockDone := make(chan error, 1)
 	go func() {
 		lockDone <- s.Exclusive(context.Background(), func(_ *sql.DB) error {
@@ -2036,7 +2044,7 @@ func TestUpdateStateChangeDoesNotWaitForStoreLock(t *testing.T) {
 
 	wb.navPage = NavSettings
 	tt.Frame()
-	tt.Scroll(500, 300, 0, 500)
+	tt.Scroll(500, 300, 0, 1200)
 	wb.SetUpdateCapability(UpdateCapability{
 		Version:          "0.1.0",
 		AvailableVersion: "0.2.0",
@@ -2055,7 +2063,7 @@ func TestUpdateStateChangeDoesNotWaitForStoreLock(t *testing.T) {
 		t.Fatalf("expected CheckForUpdates invoked while Store lock is held, got %d", checkCalls)
 	}
 
-	close(release)
+	unlock()
 	if err := <-lockDone; err != nil {
 		t.Fatal(err)
 	}
@@ -2285,7 +2293,7 @@ func TestUpdateCheckPolicySettingsAsyncAndRestoreSync(t *testing.T) {
 	}
 	drain(wb)
 	tt.Frame()
-	tt.Scroll(500, 300, 0, 800)
+	tt.Scroll(500, 300, 0, 1300)
 	tt.Frame()
 
 	// Toggle off auto-check while Settings is open and verify persistence + host notification.

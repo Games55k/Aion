@@ -23,6 +23,8 @@ type textAreaProps struct {
 
 type searchBarProps struct {
 	Placeholder, ShortKey string
+	ShortcutMods          ui.Modifiers
+	ShortcutKey           ui.Key
 	Size                  uiSize
 }
 
@@ -62,11 +64,15 @@ func uiSearchBar(c *ui.Context, query *string, p searchBarProps) ui.Element {
 	root.Children(func() {
 		ui.Icon(c, iconSearch()).TextColor(tk.TextPlaceholder).Shrink(0)
 		inp = ui.TextInputBase(c, query).Grow(1)
-		if strings.EqualFold(p.ShortKey, "mod+f") {
-			if c.Shortcut(modKey(), ui.KeyF) {
+		scMods, scKey := p.ShortcutMods, p.ShortcutKey
+		if scKey == 0 && strings.EqualFold(p.ShortKey, "mod+f") {
+			scMods, scKey = modKey(), ui.KeyF
+		}
+		if scKey != 0 {
+			if c.Shortcut(scMods, scKey) {
 				inp.Focus()
 			}
-			inp.KeyShortcuts(modKey(), ui.KeyF)
+			inp.KeyShortcuts(scMods, scKey)
 		}
 		if *query != "" {
 			if x := ui.ButtonBase(c).Label("Clear").Size(16, 16).Radius(8).Center().Shrink(0).Cursor(ui.CursorPointer).TextColor(tk.TextTertiary).Children(func() { ui.Icon(c, iconCircleX()).FontSize(14) }); x.Clicked() {

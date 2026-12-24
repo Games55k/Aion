@@ -214,7 +214,7 @@ func TestSettingsMCPCardCopiesAntigravityAndCodexConfig(t *testing.T) {
 		t.Fatal("expected copied visual feedback after clicking 复制路径")
 	}
 
-	tt.Scroll(500, 300, 0, 750)
+	tt.Scroll(500, 300, 0, 1150)
 	tt.Frame()
 
 	if err := tt.Click("复制命令"); err != nil {
@@ -382,7 +382,7 @@ func TestSettingsMCPCardOneClickImportAndAsyncConcurrency(t *testing.T) {
 	<-probeStarted
 	drainTestWorkbench(wb, queue)
 	tt.Frame()
-	tt.Scroll(500, 300, 0, 750)
+	tt.Scroll(500, 300, 0, 1150)
 	tt.Frame()
 
 	if wb.IntegrationState(IntegrationCodex).Status != IntegrationStatusOutdated {

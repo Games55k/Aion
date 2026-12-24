@@ -97,8 +97,9 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 	uiRowBetween(c.Key("board-filter-row-"+p.ID), 12, func() {
 		uiRow(c, 8, func() {
 			uiWidthBox(c, 180, func() {
+				searchMods, searchKey := w.activePageSearchShortcut()
 				onChange(&w.searchQuery, func() {
-					uiSearchBar(c, &w.searchQuery, searchBarProps{Placeholder: "筛选", ShortKey: "mod+f", Size: sizeSmall}).Label("搜索任务")
+					uiSearchBar(c, &w.searchQuery, searchBarProps{Placeholder: "筛选", ShortcutMods: searchMods, ShortcutKey: searchKey, Size: sizeSmall}).Label("搜索任务")
 				}, w.applyBoardFilters)
 			})
 			uiWidthBox(c, 116, func() {

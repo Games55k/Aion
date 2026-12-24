@@ -143,6 +143,7 @@ func (w *Workbench) enterTourKanban() {
 }
 
 func (w *Workbench) buildTourSteps() []tourStepSpec {
+	cmdLabel := w.shortcutLabel(backend.ShortcutCommandPalette)
 	steps := make([]tourStepSpec, 0, 6)
 	steps = append(steps, tourStepSpec{
 		ID:       "focus",
@@ -150,7 +151,7 @@ func (w *Workbench) buildTourSteps() []tourStepSpec {
 		Pad:      3,
 		Radius:   19,
 		Title:    "今天总览",
-		Shortcut: "⌘1",
+		Shortcut: w.shortcutLabel(backend.ShortcutNavFocus),
 		Body:     "汇总所有项目的待推进任务与进行中投递，每天打开先从这里看重点。",
 		OnEnter: func() {
 			w.tourUsingDemo = false
@@ -165,7 +166,7 @@ func (w *Workbench) buildTourSteps() []tourStepSpec {
 				Pad:      3,
 				Radius:   19,
 				Title:    "多项目三列看板",
-				Shortcut: "⌘2",
+				Shortcut: w.shortcutLabel(backend.ShortcutNavProjects),
 				Body:     "按计划、进行中、已完成流转任务；支持跨列拖拽、悬停快捷移动，双击顶部项目标签即可改名。",
 				OnEnter:  w.enterTourKanban,
 			},
@@ -188,7 +189,7 @@ func (w *Workbench) buildTourSteps() []tourStepSpec {
 			Pad:      3,
 			Radius:   19,
 			Title:    "求职投递追踪",
-			Shortcut: "⌘3",
+			Shortcut: w.shortcutLabel(backend.ShortcutNavJobs),
 			Body:     "集中管理投递阶段流转、面试时间线与 Offer 转化率，支持补录历史阶段；不需要时可在设置中无损隐藏。",
 			OnEnter: func() {
 				w.tourUsingDemo = false
@@ -203,8 +204,8 @@ func (w *Workbench) buildTourSteps() []tourStepSpec {
 			Pad:      3,
 			Radius:   19,
 			Title:    "全局命令面板",
-			Shortcut: "⌘K",
-			Body:     "随时按 ⌘K 搜索项目、任务、投递记录或直达常用命令，全程键盘高效操作。",
+			Shortcut: cmdLabel,
+			Body:     "随时按 " + cmdLabel + " 搜索项目、任务、投递记录或直达常用命令，全程键盘高效操作。",
 		},
 		tourStepSpec{
 			ID:     "create",
@@ -212,7 +213,7 @@ func (w *Workbench) buildTourSteps() []tourStepSpec {
 			Pad:    4,
 			Radius: 24,
 			Title:  "随时快速新建",
-			Body:   "从这里随处新建任务、项目或投递（零项目也能一步连带建项目）。随时可在 ⌘K 或「设置」中重放本引导。",
+			Body:   "从这里随处新建任务、项目或投递（零项目也能一步连带建项目）。随时可在 " + cmdLabel + " 或「设置」中重放本引导。",
 		},
 	)
 	return steps
