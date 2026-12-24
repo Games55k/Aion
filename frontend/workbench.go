@@ -115,6 +115,7 @@ type Host struct {
 	LoadFavicon            func(ctx context.Context, rawURL string) (*ui.Bitmap, error)
 	Now                    func() time.Time
 	Dispatch               func(fn func())
+	SkipAutoOnboarding     bool
 }
 
 type ProjectSummary struct{ Total, Planned, InProgress, Done int }
@@ -277,11 +278,17 @@ type Workbench struct {
 	trashModalState
 	cmdPaletteState
 
-	onboarding        backend.OnboardingState
-	onboardingVisible bool
-	demoMode          bool
-	demoModeEpoch     uint64
-	demoBoard         *demoBoardState
+	onboarding     backend.OnboardingState
+	demoMode       bool
+	demoModeEpoch  uint64
+	demoBoard      *demoBoardState
+	tourActive     bool
+	tourStep       int
+	tourReturnPage NavPage
+	tourReturnDemo bool
+	tourUsingDemo  bool
+	tourOpenEpoch  uint64
+	tourTargets    map[string]ui.Rect
 
 	themeSetting, backupDirInput                 string
 	themeSegmentIdx                              int
@@ -333,9 +340,11 @@ func New(app *backend.App, host Host) *Workbench {
 	if len(w.activeProjects) > 0 {
 		w.SelectProject(w.activeProjects[0].ID)
 	}
-	if !w.onboarding.Dismissed {
-		w.onboardingVisible = true
-		w.navPage = NavFocus
+	if !host.SkipAutoOnboarding && !w.onboarding.Dismissed {
+		if len(w.activeProjects) == 0 {
+			w.navPage = NavFocus
+		}
+		w.StartTour()
 	}
 	w.host = host
 	return w
@@ -700,6 +709,7 @@ func (w *Workbench) SelectProject(projectID string) {
 	if !w.canMutate() {
 		return
 	}
+	w.cancelTour()
 	w.ExitDemoBoardOnly()
 	if w.activeProjectID != projectID {
 		w.clearBoardCache()
@@ -807,7 +817,8 @@ func (w *Workbench) hasOpenModal() bool {
 		w.jobCreateOpen || w.jobDetailModalOpen() || w.jobCloseOpen || w.jobReopenOpen ||
 		w.trashParentErrModalOpen || w.confirmPermDeleteOpen || w.confirmClearTrashOpen ||
 		w.confirmRestoreOpen || w.cmdPaletteOpen || w.updateModalOpen ||
-		(w.isDemoModeActive() && w.demoBoard.detailOpen())
+		(w.isDemoModeActive() && w.demoBoard.detailOpen()) ||
+		w.isTourActive()
 }
 
 func (w *Workbench) OpenSettings() {
@@ -1039,6 +1050,7 @@ func (w *Workbench) SelectTask(taskID string) {
 	if w.IsRestoring() {
 		return
 	}
+	w.cancelTour()
 	if w.selectedTaskID == taskID && w.detailTask != nil {
 		if !w.detailExpanded {
 			w.taskDetailFocusTitle = true
@@ -1260,6 +1272,7 @@ func (w *Workbench) StepTaskInColumn(taskID string, status model.Status, delta i
 
 func (w *Workbench) OpenCreateProjectModal() {
 	if !w.IsRestoring() {
+		w.cancelTour()
 		w.projectModalState = projectModalState{projectModalOpen: true, projectModalIcon: "folder"}
 	}
 }
@@ -1343,6 +1356,7 @@ func (w *Workbench) SoftDeleteProject(projectID string) {
 
 func (w *Workbench) OpenCreateTaskModal(status model.Status) {
 	if !w.IsRestoring() {
+		w.cancelTour()
 		w.taskModalState = taskModalState{
 			taskModalOpen:        true,
 			taskModalStatus:      textOr(string(status), string(model.Planned)),
@@ -1742,11 +1756,7 @@ func (w *Workbench) ReloadSettings() {
 		w.boardAutoSortPriority = ws.BoardAutoSortPriority
 		w.applyBoardFilters()
 	}
-	prevDismissed := w.onboarding.Dismissed
 	w.onboarding = ws.Onboarding
-	if w.onboarding.Dismissed && !prevDismissed {
-		w.onboardingVisible = false
-	}
 }
 
 func (w *Workbench) applyBackupPolicy(pol backup.Policy) {
@@ -1896,6 +1906,7 @@ func (w *Workbench) RequestRestoreBackup(zipPath string) {
 }
 
 func (w *Workbench) applyRestoredState(res backup.RestoreResult) {
+	w.cancelTour()
 	w.ExitDemoBoardOnly()
 	w.lastRestoreResult, w.lastRestoreError, w.backupExportErr, w.attachmentExportErr = &res, "", "", ""
 	clear(w.settingErrors)
@@ -1912,7 +1923,6 @@ func (w *Workbench) applyRestoredState(res backup.RestoreResult) {
 	w.resetSelectedTaskState()
 	w.resetSelectedJobState()
 	w.ReloadAll()
-	w.onboardingVisible = !w.onboarding.Dismissed
 	if len(w.activeProjects) > 0 {
 		w.activeProjectID = w.activeProjects[0].ID
 	} else if w.navPage == NavProjectBoard {
@@ -1933,6 +1943,7 @@ func (w *Workbench) TriggerRestoreBackup() {
 	}
 	w.confirmRestoreOpen = false
 	if zipPath := strings.TrimSpace(w.pendingRestoreZip); zipPath != "" {
+		w.cancelTour()
 		w.ExitDemoBoardOnly()
 		w.taskModalOpen, w.projectModalOpen = false, false
 		w.setRestoring(true)
@@ -1988,8 +1999,18 @@ func (w *Workbench) View(c *ui.Context) {
 	onNav(ui.Key3, func() { w.SwitchModule("job_applications") })
 	// The topbar floats over the page: pages that scroll as a whole scroll
 	// under its glass, the others start below it.
+	if w.tourActive && !w.isTourActive() {
+		w.cancelTour()
+	}
 	if w.demoMode && !w.isDemoModeActive() {
 		w.ExitDemoBoardOnly()
+	}
+	if w.isTourActive() {
+		if w.tourTargets == nil {
+			w.tourTargets = make(map[string]ui.Rect)
+		} else {
+			clear(w.tourTargets)
+		}
 	}
 	topHeight := topbarHeight(c)
 	underBar := !w.isDemoModeActive() && scrollsUnderTopbar(w.navPage) && !w.hasSettingErrors()
@@ -2009,7 +2030,7 @@ func (w *Workbench) View(c *ui.Context) {
 		host := ui.Column(c).Fill().PaddingTop(pick(underBar, 0, topHeight))
 		host.Children(func() {
 			w.renderSettingErrors(c)
-			group := topNavGroupKey(w.navPage)
+			group := pick(w.isDemoModeActive(), "projects", topNavGroupKey(w.navPage))
 			lastGroup := ui.Local(host, "last-module", func() string { return group })
 			request := moduleFocusRequest(c)
 			*request = *lastGroup != group && !w.hasOpenModal() && !w.projectsFocusBoard && w.projectsRestoreFocusID == ""
@@ -2063,4 +2084,5 @@ func (w *Workbench) View(c *ui.Context) {
 	if w.isDemoModeActive() {
 		w.renderDemoTaskDetailModal(c, tk, w.demoBoard)
 	}
+	w.renderOnboardingTour(c, tk)
 }

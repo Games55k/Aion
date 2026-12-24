@@ -41,6 +41,7 @@ func openTestWorkbench(t *testing.T, dataDir string, host Host) (*backend.App, *
 	t.Cleanup(func() {
 		_ = app.Close()
 	})
+	host.SkipAutoOnboarding = true
 	wb := New(app, host)
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
@@ -3513,6 +3514,7 @@ func openTestWorkbenchAt(t *testing.T, dataDir string, now func() time.Time, hos
 	t.Cleanup(func() {
 		_ = app.Close()
 	})
+	host.SkipAutoOnboarding = true
 	wb := New(app, host)
 	tt := ui.NewTesterWith(wb.View, 1440, 900, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},

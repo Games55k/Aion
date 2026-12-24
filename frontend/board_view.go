@@ -138,23 +138,31 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 	}).Padding(12, 48, 16, 48)
 
 	lanes := ui.Row(c.Key("board-lanes-"+p.ID)).Grow(1).Basis(0).MinWidth(0).Padding(0, 48, 36, 48).Gap(24).AlignItems(ui.Stretch).AlignSelf(ui.Stretch)
+	w.recordTourTarget("board-lanes", lanes)
 	motion := ui.Local(lanes, "board-motion", func() boardMotion { return boardMotion{} })
 	// All three columns read the same snapshot, including the frame in which
 	// a quick action changes a later column before it has been built.
 	columns := w.filteredByStatus
+	highlightCardID := ""
+	for _, colTasks := range columns {
+		if len(colTasks) > 0 {
+			highlightCardID = colTasks[0].ID
+			break
+		}
+	}
 	now := c.Now()
 	motion.keyboard = *observeMotionInput(c, lanes)
 	motion.begin(columns, now)
 	lanes.Children(func() {
 		for _, col := range []boardColumnSpec{{model.Planned, "计划"}, {model.InProgress, "进行中"}, {model.Done, "已完成"}} {
-			w.renderBoardColumn(c.Key(string(col.Status)), tk, col, columns[columnOrder(col.Status)], motion, now)
+			w.renderBoardColumn(c.Key(string(col.Status)), tk, col, columns[columnOrder(col.Status)], highlightCardID, motion, now)
 		}
 	})
 	motion.finish(c, now)
 	w.renderDragOverlay(c, tk, &motion.drag)
 }
 
-func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColumnSpec, tasks []model.Task, motion *boardMotion, now time.Time) {
+func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColumnSpec, tasks []model.Task, highlightCardID string, motion *boardMotion, now time.Time) {
 	colIdx := columnOrder(col.Status)
 	colAccent := boardColumnAccent(tk, col.Status)
 	colBox := ui.Column(c).Grow(1).Basis(0).MinWidth(200).AlignSelf(ui.Stretch).Radius(24).Background(tk.FillTertiary).Padding(16, 12).Label("看板列 " + col.Title)
@@ -190,6 +198,9 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 					canUp := idx > 0 && (!w.boardAutoSortPriority || tasks[idx-1].Priority == task.Priority)
 					canDown := idx < len(tasks)-1 && (!w.boardAutoSortPriority || tasks[idx+1].Priority == task.Priority)
 					card := w.renderTaskCard(c.Key(task.ID), tk, task, canUp, canDown).ColumnStart(1).RowStart(idx + 1)
+					if task.ID == highlightCardID {
+						w.recordTourTarget("board-highlight-card", card)
+					}
 					cardEls[idx] = card
 					launching := w.taskFlight.sourceID == task.ID && w.detailModalOpen() && !w.taskFlight.open
 					hide := w.taskFlight.captureCard(card, task.ID, launching)

@@ -83,7 +83,7 @@ func openBenchWorkbench(b *testing.B, projectCount, tasksPerProject, jobCount in
 		}
 	}
 
-	wb := New(app, Host{Now: func() time.Time { return now }})
+	wb := New(app, Host{Now: func() time.Time { return now }, SkipAutoOnboarding: true})
 	tt := ui.NewTesterWith(wb.View, 1320, 840, ui.TesterOptions{
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})

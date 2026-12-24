@@ -154,6 +154,7 @@ func (w *Workbench) activeDuplicateMatches(company, position string) []model.Job
 
 func (w *Workbench) OpenJobCreateModal() {
 	if !w.IsRestoring() {
+		w.cancelTour()
 		w.jobCreateState = jobCreateState{jobCreateOpen: true, jobCreateAppliedDate: w.now().In(time.Local), jobCreateStage: string(model.JobStageApplied)}
 	}
 }

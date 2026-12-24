@@ -151,13 +151,7 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 	}
 	ui.Scroll(c.Key("focus-scroll")).Fill().Background(tk.BgLayout).PaddingTop(w.contentTopInset).ScrollbarInsets(w.contentTopInset, 0, 0, 0).Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			if w.onboardingVisible {
-				ui.Column(c.Key("focus-onboarding-wrap")).Padding(40, 48, 0, 48).WidthPercent(100).MaxWidth(1200).Children(func() {
-					w.renderOnboardingCard(c, tk)
-				})
-			}
-			rowTopPad := pick(w.onboardingVisible, float32(28), 40)
-			ui.Row(c).Padding(rowTopPad, 48, 56, 48).Gap(64).WidthPercent(100).MaxWidth(1200).AlignItems(ui.Start).Children(func() {
+			ui.Row(c).Padding(40, 48, 56, 48).Gap(64).WidthPercent(100).MaxWidth(1200).AlignItems(ui.Start).Children(func() {
 				if showProjects {
 					taskCol := ui.Column(c.Key("focus-tasks-card")).Grow(1).Basis(0).MinWidth(0).Gap(20)
 					taskCol.Children(func() {
@@ -171,7 +165,7 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 						if len(w.focusTasks) == 0 {
 							ui.Column(c.Key("focus-tasks-empty-zero")).Padding(28, 16).Gap(12).AlignItems(ui.Start).Children(func() {
 								ui.Text(c, "还没有任务").FontSize(16).TextColor(tk.TextSecondary)
-								uiClickBtn(c.Key("focus-empty-new-task"), "新建第一条任务", buttonProps{Variant: pick(w.onboardingVisible, buttonDefault, buttonPrimary), Size: sizeSmall}, func() {
+								uiClickBtn(c.Key("focus-empty-new-task"), "新建第一条任务", buttonProps{Variant: buttonPrimary, Size: sizeSmall}, func() {
 									w.OpenCreateTaskModal(model.Planned)
 								})
 							})

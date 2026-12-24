@@ -551,7 +551,9 @@ func (w *Workbench) renderDemoBoardView(c *ui.Context, tk *uiTokens, d *demoBoar
 
 	// 3-column Kanban matching board_view.go's exact radii, spacing, and tokens.
 	columns := d.filteredByStatus
-	ui.Row(c.Key("demo-board-lanes")).Grow(1).Basis(0).MinWidth(0).Padding(0, 48, 36, 48).Gap(24).AlignItems(ui.Stretch).AlignSelf(ui.Stretch).Children(func() {
+	lanes := ui.Row(c.Key("demo-board-lanes")).Grow(1).Basis(0).MinWidth(0).Padding(0, 48, 36, 48).Gap(24).AlignItems(ui.Stretch).AlignSelf(ui.Stretch)
+	w.recordTourTarget("board-lanes", lanes)
+	lanes.Children(func() {
 		for _, col := range []boardColumnSpec{{model.Planned, "计划"}, {model.InProgress, "进行中"}, {model.Done, "已完成"}} {
 			w.renderDemoBoardColumn(c.Key("demo-col-"+string(col.Status)), tk, d, col, columns[columnOrder(col.Status)])
 		}
@@ -785,6 +787,9 @@ func (w *Workbench) renderDemoTaskCard(c *ui.Context, tk *uiTokens, d *demoBoard
 	keyboard := !d.detailOpen() && card.Focused() && (card.Shortcut(0, ui.KeyEnter) || card.Shortcut(0, ui.KeySpace))
 	if keyboard || openFromMenu || (card.Clicked() && !actionClicked) {
 		d.selectedTaskID = t.ID
+	}
+	if t.ID == "demo-task-detail" {
+		w.recordTourTarget("board-highlight-card", card)
 	}
 	return card
 }

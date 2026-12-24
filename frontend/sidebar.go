@@ -40,6 +40,7 @@ func (w *Workbench) renderTopbar(c *ui.Context, tk *uiTokens) {
 func (w *Workbench) renderTopbarTools(c *ui.Context, tk *uiTokens, iconBtn func(key, label, tip string, svg *ui.SVG) ui.Element) {
 	liftGlass(uiRow(c.Key("topbar-tools"), 2, func() {
 		searchBtn := iconBtn("topbar-cmd-palette", "打开全局命令面板", "搜索 ⌘K", iconSearch())
+		w.recordTourTarget("topbar-cmd-palette", searchBtn)
 		f := commandPaletteFlight(c)
 		if f.open && !w.cmdPaletteOpen && !f.executed && !f.fromKeyboard {
 			w.cmdPaletteRestoreFocus = true
@@ -80,6 +81,7 @@ func (w *Workbench) renderTopbarTools(c *ui.Context, tk *uiTokens, iconBtn func(
 func (w *Workbench) renderTopbarCreate(c *ui.Context) {
 	chosen := uiDropdownMenu(c.Key("topbar-create-menu"), &w.topMenuOpen, dropdownMenuProps{ItemsFunc: w.buildCreateMenuItems}, func(t ui.Element) {
 		t.Size(40, 40).Radius(20).Center().Shrink(0).Cursor(ui.CursorPointer).Label("快速新建").TextColor(ui.RGB(255, 255, 255))
+		w.recordTourTarget("topbar-create-menu", t)
 		uiTooltip(c, t, "快速新建")
 		uiBouncyGlass(c, t, glassTinted(glassSky), t.Hovered(), t.Pressed() || w.topMenuOpen, func() {
 			ui.Icon(c, iconPlus()).FontSize(18)
@@ -98,7 +100,7 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 	countStr := func(n int) string { return pick(n > 0, strconv.Itoa(n), "") }
 	tabs := []navTabSpec{{"focus", "今天", "聚焦", countStr(w.focusBadgeCount()), iconTarget(), !w.demoMode && w.navPage == NavFocus, func() { w.NavigateTo(NavFocus) }}}
 	if w.IsModuleVisible("projects") {
-		tabs = append(tabs, navTabSpec{"projects", "项目", "切换模块 项目", "", iconFolderKanban(), !w.demoMode && isProjectNavPage(w.navPage), func() { w.SwitchModule("projects") }})
+		tabs = append(tabs, navTabSpec{"projects", "项目", "切换模块 项目", "", iconFolderKanban(), (!w.demoMode && isProjectNavPage(w.navPage)) || (w.isTourActive() && w.tourUsingDemo), func() { w.SwitchModule("projects") }})
 	}
 	if w.IsModuleVisible("job_applications") {
 		tabs = append(tabs, navTabSpec{"jobs", "求职", "切换模块 求职", countStr(w.jobStats.Active), iconBriefcase(), !w.demoMode && isJobNavPage(w.navPage), func() { w.SwitchModule("job_applications") }})
@@ -114,6 +116,7 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 	capsule.Children(func() {
 		for _, tab := range tabs {
 			btn := ui.ButtonBase(c.Key("top-tab-" + tab.key)).Height(32).PaddingX(10).Gap(4).Radius(40).Center().Shrink(0).Cursor(ui.CursorPointer).Label(tab.label)
+			w.recordTourTarget("top-tab-"+tab.key, btn)
 			fg := pick(tab.active || btn.Hovered(), tk.Text, tk.TextSecondary)
 			pressed = pressed || btn.Pressed()
 			if tab.active {

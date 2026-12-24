@@ -96,7 +96,7 @@ func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
 	addCmd("trash", "打开回收站", "trash recycle restore 回收站 恢复", "", iconTrash2(), func() { w.NavigateTo(NavTrash) })
 	addCmd("settings", "打开全局设置", "settings preferences backup mcp 设置 备份", "⌘,", iconSettings(), func() { w.NavigateTo(NavSettings) })
 	addCmd("feedback", "反馈与建议 (GitHub Issues)", "feedback issue bug github 反馈 建议 报错", "", iconMessageSquare(), w.OpenFeedbackPage)
-	addCmd("quick-start", "打开快速开始", "quick start onboarding guide help 快速开始 引导 新手 帮助", "", iconSparkles(), w.OpenQuickStart)
+	addCmd("tour", "开始功能引导", "tour guide quick start onboarding help 功能引导 引导 快速开始 新手 帮助", "", iconSparkles(), w.StartTour)
 	addCmd("demo-board", "查看示例看板", "demo sample mock kanban board preview 示例 看板 试玩 演示", "", iconFolderKanban(), w.EnterDemoBoard)
 
 	if showProjects {
