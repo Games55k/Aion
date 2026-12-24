@@ -700,3 +700,100 @@ func TestCountTasksRespectsProjectVisibility(t *testing.T) {
 		t.Fatalf("restored counts: %v", got)
 	}
 }
+
+// CreateProjectWithTask atomically creates a project with its first task and rolls back without leaving orphan projects on validation or database failures.
+func TestCreateProjectWithTaskAtomicSuccessAndRollback(t *testing.T) {
+	// Validation errors must commit zero rows.
+	badCases := []struct {
+		name      string
+		projectIn projects.ProjectInput
+		taskIn    projects.TaskInput
+	}{
+		{
+			name:      "blank project name",
+			projectIn: projects.ProjectInput{Name: "   "},
+			taskIn:    projects.TaskInput{Title: "Valid task"},
+		},
+		{
+			name:      "blank task title",
+			projectIn: projects.ProjectInput{Name: "Valid project"},
+			taskIn:    projects.TaskInput{Title: " \n\t "},
+		},
+		{
+			name:      "invalid task status",
+			projectIn: projects.ProjectInput{Name: "Valid project"},
+			taskIn:    projects.TaskInput{Title: "Valid task", Status: "unknown"},
+		},
+		{
+			name:      "invalid task due date",
+			projectIn: projects.ProjectInput{Name: "Valid project"},
+			taskIn:    projects.TaskInput{Title: "Valid task", DueDate: "2026-02-29"},
+		},
+	}
+	for _, tt := range badCases {
+		t.Run(tt.name, func(t *testing.T) {
+			s, st := setup(t)
+			_, _, err := s.CreateProjectWithTask(ctx, tt.projectIn, tt.taskIn)
+			isError(t, err, model.ErrInvalid)
+			countRows(t, st, "projects", 0)
+			countRows(t, st, "tasks", 0)
+		})
+	}
+
+	// Database error during task insert must roll back the project insert in the same transaction.
+	t.Run("rollback on task insert failure", func(t *testing.T) {
+		s, st := setup(t)
+		check(t, st.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `CREATE TRIGGER reject_task_insert BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT,'injected task failure'); END`)
+			return err
+		}))
+		_, _, err := s.CreateProjectWithTask(ctx, projects.ProjectInput{Name: "Atomic"}, projects.TaskInput{Title: "Will fail"})
+		if err == nil {
+			t.Fatal("expected error from injected task insert trigger")
+		}
+		countRows(t, st, "projects", 0)
+		countRows(t, st, "tasks", 0)
+	})
+
+	// Atomic success with default Planned status and normalized inputs.
+	s, st := setup(t)
+	p, tk, err := s.CreateProjectWithTask(ctx,
+		projects.ProjectInput{Name: "  新手项目  ", Icon: "🚀", Description: "引导创建"},
+		projects.TaskInput{
+			Title:       "  第一个任务  ",
+			Description: "任务说明",
+			Priority:    model.High,
+			Tags:        []string{" 入门 ", "入门", "Go"},
+			Subtasks:    []model.Subtask{{Title: "  子步骤  "}},
+			DueDate:     "2028-02-29",
+		},
+	)
+	check(t, err)
+	if p.ID == "" || p.Name != "新手项目" || p.Icon != "🚀" || p.Description != "引导创建" || p.Archived || p.CreatedAt.IsZero() {
+		t.Fatalf("unexpected project: %+v", p)
+	}
+	if tk.ID == "" || tk.ProjectID != p.ID || tk.Title != "第一个任务" || tk.Status != model.Planned ||
+		tk.Priority != model.High || tk.Position != 0 || tk.CompletedAt != nil ||
+		!reflect.DeepEqual(tk.Tags, []string{"入门", "Go"}) || len(tk.Subtasks) != 1 || tk.Subtasks[0].ID == "" || tk.Subtasks[0].Title != "子步骤" ||
+		tk.DueDate != "2028-02-29" {
+		t.Fatalf("unexpected task: %+v", tk)
+	}
+	gotTask, err := s.GetTask(ctx, tk.ID)
+	check(t, err)
+	if !reflect.DeepEqual(gotTask, tk) {
+		t.Fatalf("persisted task mismatch: got %+v, want %+v", gotTask, tk)
+	}
+	board(t, s, p, model.Planned, tk)
+
+	// Atomic success with Status == Done sets CompletedAt and Position == 0.
+	pDone, tkDone, err := s.CreateProjectWithTask(ctx,
+		projects.ProjectInput{Name: "Done project"},
+		projects.TaskInput{Title: "Already done", Status: model.Done},
+	)
+	check(t, err)
+	if tkDone.ProjectID != pDone.ID || tkDone.Position != 0 || tkDone.Status != model.Done || tkDone.CompletedAt == nil || !tkDone.CompletedAt.Equal(tkDone.CreatedAt) {
+		t.Fatalf("unexpected done task: %+v", tkDone)
+	}
+	countRows(t, st, "projects", 2)
+	countRows(t, st, "tasks", 2)
+}

@@ -78,16 +78,16 @@ func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
 	if showProjects {
 		addCmd("projects", "切换到项目工作区", "projects board kanban 项目 看板", "⌘2", iconFolderKanban(), func() { w.SwitchModule("projects") })
 		addCmd("new-project", "新建项目", "create new project 新建 创建 项目", "", iconFolderPlus(), func() { w.SwitchModule("projects"); w.OpenCreateProjectModal() })
-		if len(w.activeProjects) > 0 {
-			addCmd("new-task", "新建任务", "create new task 新建 创建 任务", "", iconPlus(), func() {
+		addCmd("new-task", "新建任务", "create new task 新建 创建 任务", "", iconPlus(), func() {
+			if len(w.activeProjects) > 0 {
 				if w.activeProjectID == "" {
 					w.SelectProject(w.activeProjects[0].ID)
 				} else if w.navPage != NavProjectBoard {
 					w.NavigateTo(NavProjectBoard)
 				}
-				w.OpenCreateTaskModal(model.Planned)
-			})
-		}
+			}
+			w.OpenCreateTaskModal(model.Planned)
+		})
 	}
 	if showJobs {
 		addCmd("jobs", "切换到求职工作区", "jobs career applications 求职 投递 面试", "⌘3", iconBriefcase(), func() { w.SwitchModule("job_applications") })
@@ -96,6 +96,8 @@ func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
 	addCmd("trash", "打开回收站", "trash recycle restore 回收站 恢复", "", iconTrash2(), func() { w.NavigateTo(NavTrash) })
 	addCmd("settings", "打开全局设置", "settings preferences backup mcp 设置 备份", "⌘,", iconSettings(), func() { w.NavigateTo(NavSettings) })
 	addCmd("feedback", "反馈与建议 (GitHub Issues)", "feedback issue bug github 反馈 建议 报错", "", iconMessageSquare(), w.OpenFeedbackPage)
+	addCmd("quick-start", "打开快速开始", "quick start onboarding guide help 快速开始 引导 新手 帮助", "", iconSparkles(), w.OpenQuickStart)
+	addCmd("demo-board", "查看示例看板", "demo sample mock kanban board preview 示例 看板 试玩 演示", "", iconFolderKanban(), w.EnterDemoBoard)
 
 	if showProjects {
 		maxProj, maxTasks := pick(q != "", 8, 4), pick(q != "", 10, 4)

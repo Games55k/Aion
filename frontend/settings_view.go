@@ -50,6 +50,7 @@ func (w *Workbench) renderSettingsView(c *ui.Context, tk *uiTokens) {
 				w.renderSettingsModulesCard(c, tk)
 				w.renderSettingsMCPCard(c, tk)
 				w.renderSettingsUpdatesCard(c, tk)
+				w.renderSettingsQuickStartCard(c, tk)
 			})
 		})
 	})
@@ -372,6 +373,19 @@ func (w *Workbench) renderSettingsUpdatesCard(c *ui.Context, tk *uiTokens) {
 		case info.Status == UpdateError && availVer != "":
 			uiAlert(c.Key("settings-updates-error"), "更新 v"+availVer+" 失败", alertProps{Type: alertError, Description: info.LastError})
 		}
+	})
+}
+
+func (w *Workbench) renderSettingsQuickStartCard(c *ui.Context, tk *uiTokens) {
+	uiCol(c.Key("settings-card-quickstart"), 12, func() {
+		uiH2(c, tk, "快速开始与示例")
+		uiRowBetween(c, 12, func() {
+			ui.Text(c, "随时重开今天页引导卡片，或进入纯内存示例看板试玩（退出后不保留数据）").FontSize(14).TextColor(tk.TextSecondary).Grow(1)
+			uiRow(c, 8, func() {
+				uiClickBtn(c.Key("settings-open-quickstart"), "打开快速开始", buttonProps{Size: sizeSmall}, w.OpenQuickStart)
+				uiClickBtn(c.Key("settings-open-demo"), "查看示例看板", buttonProps{Variant: buttonText, Size: sizeSmall}, w.EnterDemoBoard)
+			}).Shrink(0)
+		}).Padding(12, 16).Radius(16).Background(tk.FillTertiary)
 	})
 }
 

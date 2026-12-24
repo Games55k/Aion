@@ -131,6 +131,7 @@ func (w *Workbench) renderBoardView(c *ui.Context, tk *uiTokens) {
 				ui.Icon(c, iconArrowDownWideNarrow()).FontSize(13)
 				ui.Text(c, "按优先级排序").SingleLine()
 			})
+			uiTooltip(c, sortBtn, "开启后每列自动按优先级分组，拖拽排序仅在同优先级内生效")
 			onClick(sortBtn, w.ToggleBoardAutoSortPriority)
 			uiClickBtn(c, "+ 新建任务", buttonProps{Size: sizeSmall}, func() { w.OpenCreateTaskModal(model.Planned) })
 		}).Shrink(0)
@@ -201,6 +202,15 @@ func (w *Workbench) renderBoardColumn(c *ui.Context, tk *uiTokens, col boardColu
 					}
 				}
 			}).Padding(8, 0)
+			if len(w.boardTasks) == 0 && !w.HasBoardFilters() && col.Status == model.Planned {
+				ui.Column(c.Key("board-empty-hint")).Padding(12, 8).AlignSelf(ui.Stretch).Children(func() {
+					ui.Text(c, "在下方输入标题回车快速添加，创建后可拖拽到其他列或点击卡片编辑详情").FontSize(12).LineHeight(1.6).TextColor(tk.TextTertiary)
+				})
+			} else if len(w.boardTasks) == 1 && !w.HasBoardFilters() && len(tasks) == 1 {
+				ui.Column(c.Key("board-first-card-hint")).Padding(4, 8, 8, 8).AlignSelf(ui.Stretch).Children(func() {
+					ui.Text(c, "提示：拖动卡片、悬停快捷按钮或右键菜单均可更改状态").FontSize(12).LineHeight(1.5).TextColor(tk.TextTertiary)
+				})
+			}
 		})
 		overPayload, isOver := ui.DragOver[DragTaskPayload](scrollBox)
 		dropPayload, isDropped := ui.Drop[DragTaskPayload](scrollBox)
@@ -398,7 +408,7 @@ func (m *boardMotion) prepareCard(c *ui.Context, card ui.Element, task model.Tas
 
 	b := card.LayoutBounds()
 	hovered, focused := card.Hovered(), card.FocusVisible()
-	refresh := m.changed || layer.width != b.W || layer.height != b.H ||
+	refresh := m.changed || (layer.bitmap == nil && card.InView()) || layer.width != b.W || layer.height != b.H ||
 		layer.dark != tk.Dark || layer.selected != selected || layer.hovered != hovered || layer.focused != focused
 	layer.width, layer.height, layer.dark, layer.selected, layer.hovered, layer.focused = b.W, b.H, tk.Dark, selected, hovered, focused
 	moving := !owned && v.Transitioning()
@@ -668,6 +678,16 @@ func (w *Workbench) renderTaskCreateModal(c *ui.Context, tk *uiTokens) {
 	uiModal(c, &w.taskModalOpen, modalProps{Title: "新建任务", Width: 520, OkText: "创建任务", CancelText: "取消"}, func() {
 		uiCol(c, 12, func() {
 			uiAlertIf(w.taskModalErr != "", c.Key("task-modal-err"), w.taskModalErr, alertProps{Type: alertError})
+			if len(w.activeProjects) == 0 {
+				uiField(c.Key("task-modal-project-sec"), tk, "所属项目 *", func() {
+					onChange(&w.taskModalProjectName, func() {
+						onSubmit(uiInput(c, &w.taskModalProjectName, inputProps{
+							Placeholder: "输入项目名称（例如：我的第一个项目）",
+							Invalid:     w.taskModalErr != "" && strings.TrimSpace(w.taskModalProjectName) == "",
+						}).Label("新建任务所属项目输入框"), func() { w.SubmitTaskModal() })
+					}, func() { w.taskModalErr = "" })
+				})
+			}
 			uiField(c.Key("task-modal-title-sec"), tk, "任务标题 *", func() {
 				onChange(&w.taskModalTitle, func() {
 					onSubmit(uiInput(c, &w.taskModalTitle, inputProps{Placeholder: "输入任务标题（必填）", Invalid: w.taskModalErr != "" && strings.TrimSpace(w.taskModalTitle) == ""}).Label("新建任务标题输入框"), func() { w.SubmitTaskModal() })

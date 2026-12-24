@@ -151,7 +151,13 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 	}
 	ui.Scroll(c.Key("focus-scroll")).Fill().Background(tk.BgLayout).PaddingTop(w.contentTopInset).ScrollbarInsets(w.contentTopInset, 0, 0, 0).Children(func() {
 		ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Padding(40, 48, 56, 48).Gap(64).WidthPercent(100).MaxWidth(1200).AlignItems(ui.Start).Children(func() {
+			if w.onboardingVisible {
+				ui.Column(c.Key("focus-onboarding-wrap")).Padding(40, 48, 0, 48).WidthPercent(100).MaxWidth(1200).Children(func() {
+					w.renderOnboardingCard(c, tk)
+				})
+			}
+			rowTopPad := pick(w.onboardingVisible, float32(28), 40)
+			ui.Row(c).Padding(rowTopPad, 48, 56, 48).Gap(64).WidthPercent(100).MaxWidth(1200).AlignItems(ui.Start).Children(func() {
 				if showProjects {
 					taskCol := ui.Column(c.Key("focus-tasks-card")).Grow(1).Basis(0).MinWidth(0).Gap(20)
 					taskCol.Children(func() {
@@ -162,6 +168,15 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 								ui.Text(c, fmt.Sprintf("%d%%", pct)).Font("monospace").FontFeatures("tnum").FontSize(16).FontWeight(600).TextColor(tk.Primary).SingleLine()
 							})
 						}).PaddingX(16)
+						if len(w.focusTasks) == 0 {
+							ui.Column(c.Key("focus-tasks-empty-zero")).Padding(28, 16).Gap(12).AlignItems(ui.Start).Children(func() {
+								ui.Text(c, "还没有任务").FontSize(16).TextColor(tk.TextSecondary)
+								uiClickBtn(c.Key("focus-empty-new-task"), "新建第一条任务", buttonProps{Variant: pick(w.onboardingVisible, buttonDefault, buttonPrimary), Size: sizeSmall}, func() {
+									w.OpenCreateTaskModal(model.Planned)
+								})
+							})
+							return
+						}
 						filter := w.focusFilter
 						index := uiCountTabs(c, tk, ui.Row(c.Key("focus-filters")).PaddingX(6), []countTab{
 							{"", "待推进", "聚焦筛选 待推进", len(fc.summary.Items)},
@@ -172,7 +187,32 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 						pane := ui.Column(c.Key("focus-stream-" + filter)).AlignSelf(ui.Stretch)
 						tabPane(c, taskCol, pane, index, w.navigationKeyboard).Children(func() {
 							if len(display) == 0 {
-								ui.Column(c).Padding(48, 0).AlignItems(ui.Start).Children(func() { ui.Text(c, "暂无待推进任务").FontSize(16).TextColor(tk.TextSecondary) })
+								ui.Column(c.Key("focus-tasks-empty-"+filter)).Padding(36, 16).Gap(12).AlignItems(ui.Start).Children(func() {
+									switch filter {
+									case "":
+										ui.Text(c, "今天暂无待推进任务").FontSize(16).TextColor(tk.TextSecondary)
+										uiRow(c, 8, func() {
+											uiClickBtn(c.Key("focus-empty-add-task"), "添加任务", buttonProps{Variant: buttonPrimary, Size: sizeSmall}, func() {
+												w.OpenCreateTaskModal(model.Planned)
+											})
+											uiClickBtn(c.Key("focus-empty-view-all"), "查看全部未完成", buttonProps{Size: sizeSmall}, func() {
+												w.focusFilter = "all"
+											})
+										})
+									case "in_progress":
+										ui.Text(c, "暂无进行中的任务").FontSize(16).TextColor(tk.TextSecondary)
+										uiClickBtn(c.Key("focus-empty-add-task"), "添加任务", buttonProps{Size: sizeSmall}, func() {
+											w.OpenCreateTaskModal(model.InProgress)
+										})
+									case "all":
+										ui.Text(c, "全部任务均已完成").FontSize(16).TextColor(tk.TextSecondary)
+										uiClickBtn(c.Key("focus-empty-add-task"), "添加任务", buttonProps{Size: sizeSmall}, func() {
+											w.OpenCreateTaskModal(model.Planned)
+										})
+									default:
+										ui.Text(c, "暂无已完成任务").FontSize(16).TextColor(tk.TextSecondary)
+									}
+								})
 								return
 							}
 							uiCol(c, 8, func() {
@@ -209,7 +249,12 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 									navLink("focus-jobs-all", "全部", "查看全部投递", NavJobActive)
 								}).PaddingX(16)
 								if len(fc.activeJobs) == 0 {
-									ui.Text(c, "暂无进行中的投递").FontSize(14).TextColor(tk.TextSecondary)
+									uiCol(c.Key("focus-jobs-empty"), 10, func() {
+										ui.Text(c, "暂无进行中的投递").FontSize(14).TextColor(tk.TextSecondary)
+										uiRow(c, 8, func() {
+											uiClickBtn(c.Key("focus-jobs-add"), "新增投递", buttonProps{Size: sizeSmall}, w.OpenJobCreateModal)
+										})
+									}).PaddingX(16)
 								} else {
 									uiCol(c, 8, func() {
 										for i := range min(len(fc.activeJobs), 6) {
@@ -222,7 +267,7 @@ func (w *Workbench) renderFocusView(c *ui.Context, tk *uiTokens) {
 						uiCol(c.Key("focus-sync-sec"), 16, func() {
 							uiRowBetween(c, 8, func() {
 								uiH2(c, tk, "同步")
-								navLink("focus-sync-settings", "设置", "", NavSettings)
+								navLink("focus-sync-settings", "前往设置", "同步设置", NavSettings)
 							})
 							ui.Text(c, pick(w.MCPCapability().Ready, "本地 MCP 已就绪 · aion.sock", "离线工作模式")).FontSize(14).TextColor(tk.TextSecondary)
 						}).PaddingX(16)

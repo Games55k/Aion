@@ -58,10 +58,11 @@ func (w *Workbench) renderTopbarTools(c *ui.Context, tk *uiTokens, iconBtn func(
 		}
 
 		trashBtn := ui.ButtonBase(c.Key("topbar-trash")).Height(32).MinWidth(32).PaddingX(4).Gap(2).Radius(16).Center().Cursor(ui.CursorPointer).Label("回收站")
-		if w.navPage == NavTrash || trashBtn.Hovered() {
+		trashActive := !w.demoMode && w.navPage == NavTrash
+		if trashActive || trashBtn.Hovered() {
 			trashBtn.Background(tk.GlassSelection())
 		}
-		trashBtn.TextColor(pick(w.navPage == NavTrash, tk.Primary, pick(trashBtn.Hovered(), tk.Text, tk.TextSecondary))).Children(func() {
+		trashBtn.TextColor(pick(trashActive, tk.Primary, pick(trashBtn.Hovered(), tk.Text, tk.TextSecondary))).Children(func() {
 			uiIconBox(c, iconTrash2(), ui.Color{})
 			if len(w.trashItems) > 0 {
 				ui.Text(c, strconv.Itoa(len(w.trashItems))).Font("monospace").FontSize(14).Margin(0, 4, 0, 0).SingleLine()
@@ -95,14 +96,14 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 		onTap                   func()
 	}
 	countStr := func(n int) string { return pick(n > 0, strconv.Itoa(n), "") }
-	tabs := []navTabSpec{{"focus", "今天", "聚焦", countStr(w.focusBadgeCount()), iconTarget(), w.navPage == NavFocus, func() { w.NavigateTo(NavFocus) }}}
+	tabs := []navTabSpec{{"focus", "今天", "聚焦", countStr(w.focusBadgeCount()), iconTarget(), !w.demoMode && w.navPage == NavFocus, func() { w.NavigateTo(NavFocus) }}}
 	if w.IsModuleVisible("projects") {
-		tabs = append(tabs, navTabSpec{"projects", "项目", "切换模块 项目", "", iconFolderKanban(), isProjectNavPage(w.navPage), func() { w.SwitchModule("projects") }})
+		tabs = append(tabs, navTabSpec{"projects", "项目", "切换模块 项目", "", iconFolderKanban(), !w.demoMode && isProjectNavPage(w.navPage), func() { w.SwitchModule("projects") }})
 	}
 	if w.IsModuleVisible("job_applications") {
-		tabs = append(tabs, navTabSpec{"jobs", "求职", "切换模块 求职", countStr(w.jobStats.Active), iconBriefcase(), isJobNavPage(w.navPage), func() { w.SwitchModule("job_applications") }})
+		tabs = append(tabs, navTabSpec{"jobs", "求职", "切换模块 求职", countStr(w.jobStats.Active), iconBriefcase(), !w.demoMode && isJobNavPage(w.navPage), func() { w.SwitchModule("job_applications") }})
 	}
-	tabs = append(tabs, navTabSpec{"settings", "设置", "设置", "", iconSettings(), w.navPage == NavSettings, func() { w.NavigateTo(NavSettings) }})
+	tabs = append(tabs, navTabSpec{"settings", "设置", "设置", "", iconSettings(), !w.demoMode && w.navPage == NavSettings, func() { w.NavigateTo(NavSettings) }})
 
 	// The selection is one element of the capsule, which follows the active
 	// tab's box of the last frame, relative to the capsule's.
@@ -145,9 +146,7 @@ func abs32(v float32) float32 { return pick(v < 0, -v, v) }
 func (w *Workbench) buildCreateMenuItems() []menuItem {
 	items := make([]menuItem, 0, 3)
 	if w.IsModuleVisible("projects") {
-		if w.ActiveProject() != nil || len(w.activeProjects) > 0 {
-			items = append(items, menuItem{Key: "new-task", Label: "新建任务", Icon: iconSquareCheckBig()})
-		}
+		items = append(items, menuItem{Key: "new-task", Label: "新建任务", Icon: iconSquareCheckBig()})
 		items = append(items, menuItem{Key: "new-project", Label: "新建项目", Icon: iconFolderPlus()})
 	}
 	if w.IsModuleVisible("job_applications") {
@@ -161,6 +160,7 @@ func (w *Workbench) handleCreateMenuChoice(chosen string) {
 		return
 	}
 	w.topMenuOpen = false
+	w.ExitDemoBoardOnly()
 	switch chosen {
 	case "new-task":
 		if w.ActiveProject() == nil && len(w.activeProjects) > 0 {

@@ -94,6 +94,7 @@ func Open(ctx context.Context, options Options) (*App, error) {
 }
 
 func (a *App) DataDir() string { return a.s.Root() }
+func (a *App) IsFreshDB() bool { return a.s.IsFresh() }
 
 type AttachmentCleanupError struct{ Err error }
 

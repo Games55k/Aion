@@ -35,6 +35,57 @@ func (s *Service) CreateProject(ctx context.Context, in ProjectInput) (model.Pro
 	return p, nil
 }
 
+func (s *Service) CreateProjectWithTask(ctx context.Context, projectIn ProjectInput, taskIn TaskInput) (model.Project, model.Task, error) {
+	projectIn.Name = strings.TrimSpace(projectIn.Name)
+	if projectIn.Name == "" {
+		return model.Project{}, model.Task{}, invalid("project name is required")
+	}
+	taskIn, err := normalizeTask(taskIn, true)
+	if err != nil {
+		return model.Project{}, model.Task{}, err
+	}
+	var p model.Project
+	var t model.Task
+	err = s.store.Write(ctx, func(tx *sql.Tx) error {
+		now := s.nowUTC()
+		nowStr := now.Format(time.RFC3339Nano)
+		p = model.Project{
+			ID:          model.NewID(),
+			Name:        projectIn.Name,
+			Icon:        projectIn.Icon,
+			Description: projectIn.Description,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}
+		t = model.Task{
+			ID:          model.NewID(),
+			ProjectID:   p.ID,
+			Title:       taskIn.Title,
+			Description: taskIn.Description,
+			Status:      taskIn.Status,
+			Priority:    taskIn.Priority,
+			Tags:        taskIn.Tags,
+			Subtasks:    taskIn.Subtasks,
+			DueDate:     taskIn.DueDate,
+			Position:    0,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}
+		if t.Status == model.Done {
+			t.CompletedAt = &now
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO projects (`+projectColumns+`) VALUES (?,?,?,?,?,?,?,NULL)`,
+			p.ID, p.Name, p.Icon, p.Description, false, nowStr, nowStr); err != nil {
+			return err
+		}
+		return insertTask(ctx, tx, t)
+	})
+	if err != nil {
+		return model.Project{}, model.Task{}, err
+	}
+	return p, t, nil
+}
+
 func (s *Service) ListProjectsWithCounts(ctx context.Context, filter ProjectFilter) ([]model.Project, map[string]map[model.Status]int, error) {
 	var list []model.Project
 	var counts map[string]map[model.Status]int

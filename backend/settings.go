@@ -14,6 +14,43 @@ import (
 	"aion/backend/store"
 )
 
+const (
+	OnboardingVersion     = 1
+	onboardingSettingsKey = "app.onboarding"
+)
+
+type OnboardingState struct {
+	Version   int  `json:"version"`
+	Dismissed bool `json:"dismissed"`
+}
+
+func parseOnboardingState(raw string) (OnboardingState, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+		return OnboardingState{Version: OnboardingVersion, Dismissed: true}, err
+	}
+	if obj == nil {
+		return OnboardingState{Version: OnboardingVersion, Dismissed: true}, fmt.Errorf("%w: onboarding setting must be a JSON object", model.ErrInvalid)
+	}
+	if vRaw, ok := obj["version"]; ok {
+		var version int
+		if err := json.Unmarshal(vRaw, &version); err != nil {
+			return OnboardingState{Version: OnboardingVersion, Dismissed: true}, err
+		}
+		if version > OnboardingVersion {
+			return OnboardingState{Version: version, Dismissed: true}, nil
+		}
+	}
+	var state OnboardingState
+	if err := json.Unmarshal([]byte(raw), &state); err != nil {
+		return OnboardingState{Version: OnboardingVersion, Dismissed: true}, err
+	}
+	if state.Version <= 0 {
+		state.Version = OnboardingVersion
+	}
+	return state, nil
+}
+
 type UpdateCheckPolicy struct {
 	Enabled  bool          `json:"enabled"`
 	Interval time.Duration `json:"interval"`
@@ -120,13 +157,21 @@ type WorkbenchSettings struct {
 	HiddenModulesErr         error
 	BoardAutoSortPriority    bool
 	BoardAutoSortPriorityErr error
+	Onboarding               OnboardingState
+	OnboardingPresent        bool
+	OnboardingErr            error
 }
 
 func (s *Settings) LoadWorkbenchSettings(ctx context.Context) WorkbenchSettings {
-	res := WorkbenchSettings{Theme: "system", UpdateCheckPolicy: DefaultUpdateCheckPolicy(), HiddenModules: []string{}}
-	raw := make(map[string]string, 4)
+	res := WorkbenchSettings{
+		Theme:             "system",
+		UpdateCheckPolicy: DefaultUpdateCheckPolicy(),
+		HiddenModules:     []string{},
+		Onboarding:        OnboardingState{Version: OnboardingVersion, Dismissed: false},
+	}
+	raw := make(map[string]string, 5)
 	err := s.s.Read(ctx, func(tx *sql.Tx) error {
-		_, err := store.QueryRows(ctx, tx, "SELECT key, value FROM settings WHERE key IN ('app.theme', 'app.update_check', 'app.hidden_modules', 'app.board_auto_sort_priority')", func(rows *sql.Rows) (struct{}, error) {
+		_, err := store.QueryRows(ctx, tx, "SELECT key, value FROM settings WHERE key IN ('app.theme', 'app.update_check', 'app.hidden_modules', 'app.board_auto_sort_priority', 'app.onboarding')", func(rows *sql.Rows) (struct{}, error) {
 			var k, v string
 			err := rows.Scan(&k, &v)
 			raw[k] = v
@@ -135,7 +180,8 @@ func (s *Settings) LoadWorkbenchSettings(ctx context.Context) WorkbenchSettings 
 		return err
 	})
 	if err != nil {
-		res.ThemeErr, res.UpdateCheckErr, res.HiddenModulesErr, res.BoardAutoSortPriorityErr = err, err, err, err
+		res.ThemeErr, res.UpdateCheckErr, res.HiddenModulesErr, res.BoardAutoSortPriorityErr, res.OnboardingErr = err, err, err, err, err
+		res.Onboarding = OnboardingState{Version: OnboardingVersion, Dismissed: true}
 		return res
 	}
 	if v, ok := raw["app.theme"]; ok {
@@ -161,7 +207,75 @@ func (s *Settings) LoadWorkbenchSettings(ctx context.Context) WorkbenchSettings 
 	if v, ok := raw["app.board_auto_sort_priority"]; ok {
 		res.BoardAutoSortPriorityErr = json.Unmarshal([]byte(v), &res.BoardAutoSortPriority)
 	}
+	if v, ok := raw[onboardingSettingsKey]; ok {
+		res.OnboardingPresent = true
+		res.Onboarding, res.OnboardingErr = parseOnboardingState(v)
+	}
 	return res
+}
+
+func (s *Settings) Onboarding(ctx context.Context) (OnboardingState, bool, error) {
+	var raw string
+	var present bool
+	err := s.s.Read(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key=?", onboardingSettingsKey).Scan(&raw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		present = true
+		return nil
+	})
+	if err != nil {
+		return OnboardingState{Version: OnboardingVersion, Dismissed: true}, false, err
+	}
+	if !present {
+		return OnboardingState{Version: OnboardingVersion, Dismissed: false}, false, nil
+	}
+	state, err := parseOnboardingState(raw)
+	return state, true, err
+}
+
+func (s *Settings) SetOnboarding(ctx context.Context, state OnboardingState) error {
+	if state.Version <= 0 {
+		state.Version = OnboardingVersion
+	}
+	versionRaw, err := json.Marshal(state.Version)
+	if err != nil {
+		return err
+	}
+	dismissedRaw, err := json.Marshal(state.Dismissed)
+	if err != nil {
+		return err
+	}
+	return s.s.Write(ctx, func(tx *sql.Tx) error {
+		var obj map[string]json.RawMessage
+		var existing string
+		err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key=?", onboardingSettingsKey).Scan(&existing)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			if unmarshalErr := json.Unmarshal([]byte(existing), &obj); unmarshalErr != nil {
+				obj = nil
+			}
+		}
+		if obj == nil {
+			obj = make(map[string]json.RawMessage, 2)
+		}
+		obj["version"] = versionRaw
+		obj["dismissed"] = dismissedRaw
+		b, err := json.Marshal(obj)
+		if err != nil {
+			return err
+		}
+		if len(b) > 1024*1024 {
+			return fmt.Errorf("%w: setting too large", model.ErrInvalid)
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", onboardingSettingsKey, string(b))
+		return err
+	})
 }
 
 func (s *Settings) BoardAutoSortPriority(ctx context.Context) (bool, error) {

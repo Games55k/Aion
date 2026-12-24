@@ -137,8 +137,9 @@ type projectModalState struct {
 type taskModalState struct {
 	taskModalOpen                                                     bool
 	taskModalStatus, taskModalPriority, taskModalTitle, taskModalDesc string
-	taskModalTags, taskModalErr                                       string
+	taskModalTags, taskModalErr, taskModalProjectName                 string
 	taskModalDueDate                                                  time.Time
+	taskModalOpenEpoch                                                uint64
 }
 
 type jobCreateState struct {
@@ -276,6 +277,12 @@ type Workbench struct {
 	trashModalState
 	cmdPaletteState
 
+	onboarding        backend.OnboardingState
+	onboardingVisible bool
+	demoMode          bool
+	demoModeEpoch     uint64
+	demoBoard         *demoBoardState
+
 	themeSetting, backupDirInput                 string
 	themeSegmentIdx                              int
 	themeSweep                                   themeSweepState
@@ -325,6 +332,10 @@ func New(app *backend.App, host Host) *Workbench {
 	w.ReloadAll()
 	if len(w.activeProjects) > 0 {
 		w.SelectProject(w.activeProjects[0].ID)
+	}
+	if !w.onboarding.Dismissed {
+		w.onboardingVisible = true
+		w.navPage = NavFocus
 	}
 	w.host = host
 	return w
@@ -689,6 +700,7 @@ func (w *Workbench) SelectProject(projectID string) {
 	if !w.canMutate() {
 		return
 	}
+	w.ExitDemoBoardOnly()
 	if w.activeProjectID != projectID {
 		w.clearBoardCache()
 		w.activeProjectID, w.searchQuery, w.priorityFilter, w.tagFilters = projectID, "", "", nil
@@ -722,6 +734,7 @@ func (w *Workbench) SwitchModule(modID string) {
 	if w.IsRestoring() || modID == "" || !w.IsModuleVisible(modID) {
 		return
 	}
+	w.ExitDemoBoardOnly()
 	w.rememberNavPage(w.navPage)
 	if (w.activeModule == modID && !w.IsGlobalPage()) || w.flushPendingOrRevealDraft() != nil {
 		return
@@ -745,6 +758,7 @@ func (w *Workbench) NavigateTo(page NavPage) {
 	if w.IsRestoring() {
 		return
 	}
+	w.ExitDemoBoardOnly()
 	prev := w.navPage
 	w.rememberNavPage(prev)
 	if w.flushPendingOrRevealDraft() != nil {
@@ -792,11 +806,16 @@ func (w *Workbench) hasOpenModal() bool {
 	return w.projectModalOpen || w.taskModalOpen || w.detailModalOpen() ||
 		w.jobCreateOpen || w.jobDetailModalOpen() || w.jobCloseOpen || w.jobReopenOpen ||
 		w.trashParentErrModalOpen || w.confirmPermDeleteOpen || w.confirmClearTrashOpen ||
-		w.confirmRestoreOpen || w.cmdPaletteOpen || w.updateModalOpen
+		w.confirmRestoreOpen || w.cmdPaletteOpen || w.updateModalOpen ||
+		(w.isDemoModeActive() && w.demoBoard.detailOpen())
 }
 
 func (w *Workbench) OpenSettings() {
-	if !w.hasOpenModal() && w.navPage != NavSettings {
+	if w.hasOpenModal() {
+		return
+	}
+	w.ExitDemoBoardOnly()
+	if w.navPage != NavSettings {
 		w.NavigateTo(NavSettings)
 	}
 }
@@ -1325,19 +1344,27 @@ func (w *Workbench) SoftDeleteProject(projectID string) {
 func (w *Workbench) OpenCreateTaskModal(status model.Status) {
 	if !w.IsRestoring() {
 		w.taskModalState = taskModalState{
-			taskModalOpen: true, taskModalStatus: textOr(string(status), string(model.Planned)),
-			taskModalPriority: string(model.Medium),
+			taskModalOpen:        true,
+			taskModalStatus:      textOr(string(status), string(model.Planned)),
+			taskModalPriority:    string(model.Medium),
+			taskModalProjectName: "",
+			taskModalOpenEpoch:   w.currentDataEpoch(),
 		}
 	}
 }
 
 func (w *Workbench) SubmitTaskModal() bool {
-	if w.IsRestoring() {
+	if w.IsRestoring() || w.taskModalOpenEpoch != w.currentDataEpoch() {
 		return false
 	}
-	if w.activeProjectID == "" {
-		w.taskModalErr = "请先选择或创建一个项目"
-		return false
+	needsProject := len(w.activeProjects) == 0
+	var projName string
+	if needsProject {
+		projName = strings.TrimSpace(w.taskModalProjectName)
+		if projName == "" {
+			w.taskModalErr = "项目名称不能为空"
+			return false
+		}
 	}
 	title := strings.TrimSpace(w.taskModalTitle)
 	if title == "" {
@@ -1358,12 +1385,35 @@ func (w *Workbench) SubmitTaskModal() bool {
 		Title: title, Description: w.taskModalDesc, Status: model.Status(w.taskModalStatus),
 		Priority: model.Priority(w.taskModalPriority), Tags: tags, DueDate: formatCalendarDate(w.taskModalDueDate),
 	}
-	if _, err := w.app.Projects.CreateTask(context.Background(), w.activeProjectID, input); err != nil {
+	if needsProject {
+		proj, _, err := w.app.Projects.CreateProjectWithTask(context.Background(), projects.ProjectInput{Name: projName, Icon: defaultProjectIcon}, input)
+		if err != nil {
+			w.taskModalErr = err.Error()
+			return false
+		}
+		w.taskModalOpen = false
+		w.ReloadProjects()
+		w.ReloadFocusTasks()
+		w.SelectProject(proj.ID)
+		return true
+	}
+	targetProjectID := w.activeProjectID
+	if targetProjectID == "" {
+		targetProjectID = w.activeProjects[0].ID
+	}
+	if _, err := w.app.Projects.CreateTask(context.Background(), targetProjectID, input); err != nil {
 		w.taskModalErr = err.Error()
 		return false
 	}
 	w.taskModalOpen = false
-	w.ReloadBoardTasks()
+	w.ExitDemoBoardOnly()
+	w.ReloadProjects()
+	w.ReloadFocusTasks()
+	if w.activeProjectID != targetProjectID || w.navPage != NavProjectBoard {
+		w.SelectProject(targetProjectID)
+	} else {
+		w.ReloadBoardTasks()
+	}
 	return true
 }
 
@@ -1692,6 +1742,11 @@ func (w *Workbench) ReloadSettings() {
 		w.boardAutoSortPriority = ws.BoardAutoSortPriority
 		w.applyBoardFilters()
 	}
+	prevDismissed := w.onboarding.Dismissed
+	w.onboarding = ws.Onboarding
+	if w.onboarding.Dismissed && !prevDismissed {
+		w.onboardingVisible = false
+	}
 }
 
 func (w *Workbench) applyBackupPolicy(pol backup.Policy) {
@@ -1841,6 +1896,7 @@ func (w *Workbench) RequestRestoreBackup(zipPath string) {
 }
 
 func (w *Workbench) applyRestoredState(res backup.RestoreResult) {
+	w.ExitDemoBoardOnly()
 	w.lastRestoreResult, w.lastRestoreError, w.backupExportErr, w.attachmentExportErr = &res, "", "", ""
 	clear(w.settingErrors)
 	lockedSet(&w.mu, &w.lastAsyncErr, "")
@@ -1856,6 +1912,7 @@ func (w *Workbench) applyRestoredState(res backup.RestoreResult) {
 	w.resetSelectedTaskState()
 	w.resetSelectedJobState()
 	w.ReloadAll()
+	w.onboardingVisible = !w.onboarding.Dismissed
 	if len(w.activeProjects) > 0 {
 		w.activeProjectID = w.activeProjects[0].ID
 	} else if w.navPage == NavProjectBoard {
@@ -1876,6 +1933,8 @@ func (w *Workbench) TriggerRestoreBackup() {
 	}
 	w.confirmRestoreOpen = false
 	if zipPath := strings.TrimSpace(w.pendingRestoreZip); zipPath != "" {
+		w.ExitDemoBoardOnly()
+		w.taskModalOpen, w.projectModalOpen = false, false
 		w.setRestoring(true)
 		if !w.runAsyncTask("正在校验备份包并执行完整恢复...", func(ctx context.Context) func() {
 			res, err := w.app.Backups.Restore(ctx, zipPath)
@@ -1929,8 +1988,11 @@ func (w *Workbench) View(c *ui.Context) {
 	onNav(ui.Key3, func() { w.SwitchModule("job_applications") })
 	// The topbar floats over the page: pages that scroll as a whole scroll
 	// under its glass, the others start below it.
+	if w.demoMode && !w.isDemoModeActive() {
+		w.ExitDemoBoardOnly()
+	}
 	topHeight := topbarHeight(c)
-	underBar := scrollsUnderTopbar(w.navPage) && !w.hasSettingErrors()
+	underBar := !w.isDemoModeActive() && scrollsUnderTopbar(w.navPage) && !w.hasSettingErrors()
 	w.contentTopInset = pick(underBar, topHeight, 0)
 	root := ui.Box(c).Fill().Background(tk.BgLayout).TextColor(tk.Text).FontSize(tk.FontSize)
 	w.themeSweep.attachCapture(root)
@@ -1955,6 +2017,13 @@ func (w *Workbench) View(c *ui.Context) {
 			index := slices.Index([]string{"focus", "projects", "jobs", "settings", "trash"}, group)
 			pane := ui.Column(c.Key("workspace-tab-" + group)).Grow(1).Basis(0).MinWidth(0).MinHeight(0).AlignSelf(ui.Stretch).Background(tk.BgLayout)
 			tabPane(c, host, pane, index, w.navigationKeyboard).Children(func() {
+				if w.isDemoModeActive() {
+					w.renderDemoBoardView(c, tk, w.demoBoard, func() {
+						w.ExitDemoBoardOnly()
+						w.OpenCreateProjectModal()
+					}, w.ExitDemoBoard)
+					return
+				}
 				switch w.navPage {
 				case NavFocus:
 					w.renderFocusView(c, tk)
@@ -1991,4 +2060,7 @@ func (w *Workbench) View(c *ui.Context) {
 	w.renderSettingsModals(c, tk)
 	w.renderCommandPaletteModal(c, tk)
 	w.renderUpdateModal(c, tk)
+	if w.isDemoModeActive() {
+		w.renderDemoTaskDetailModal(c, tk, w.demoBoard)
+	}
 }

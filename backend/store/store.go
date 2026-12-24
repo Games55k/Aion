@@ -31,6 +31,7 @@ type Store struct {
 	root     string
 	lock     *os.File
 	closed   bool
+	fresh    bool
 }
 
 func Open(root string) (*Store, error) {
@@ -60,14 +61,18 @@ func Open(root string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{root: root, lock: lock}
+	_, statErr := os.Lstat(s.DBPath())
+	dbMissing := errors.Is(statErr, os.ErrNotExist)
 	s.db, err = openDB(s.DBPath(), "rwc")
+	var startVersion int
 	if err == nil {
-		err = migrateDB(context.Background(), s.db, SchemaVersion)
+		startVersion, err = migrateDBFrom(context.Background(), s.db, SchemaVersion)
 	}
 	if err != nil {
 		s.Close()
 		return nil, err
 	}
+	s.fresh = dbMissing || startVersion == 0
 	return s, nil
 }
 
@@ -110,40 +115,46 @@ func openDB(path, mode string) (*sql.DB, error) {
 func (s *Store) Root() string           { return s.root }
 func (s *Store) DBPath() string         { return filepath.Join(s.root, "aion.sqlite") }
 func (s *Store) AttachmentsDir() string { return filepath.Join(s.root, "attachments") }
+func (s *Store) IsFresh() bool          { return s.fresh }
 
 func migrateDB(ctx context.Context, db *sql.DB, targetVersion int) error {
+	_, err := migrateDBFrom(ctx, db, targetVersion)
+	return err
+}
+
+func migrateDBFrom(ctx context.Context, db *sql.DB, targetVersion int) (int, error) {
 	if targetVersion < 1 || targetVersion > SchemaVersion {
-		return fmt.Errorf("unsupported target schema version %d", targetVersion)
+		return 0, fmt.Errorf("unsupported target schema version %d", targetVersion)
 	}
 	var version int
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return err
+		return 0, err
 	}
 	if version < 0 || version > SchemaVersion {
-		return fmt.Errorf("unsupported database version %d", version)
+		return version, fmt.Errorf("unsupported database version %d", version)
 	}
 	if version >= targetVersion {
 		if version == targetVersion {
-			return nil
+			return version, nil
 		}
-		return fmt.Errorf("cannot downgrade database version %d to %d", version, targetVersion)
+		return version, fmt.Errorf("cannot downgrade database version %d to %d", version, targetVersion)
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return version, err
 	}
 	defer tx.Rollback()
 	for v := version; v < targetVersion; v++ {
 		for _, stmt := range schemaSteps[v] {
 			if _, err = tx.ExecContext(ctx, stmt); err != nil {
-				return err
+				return version, err
 			}
 		}
 	}
 	if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", targetVersion)); err != nil {
-		return err
+		return version, err
 	}
-	return tx.Commit()
+	return version, tx.Commit()
 }
 
 var schemaSteps = [][]string{
