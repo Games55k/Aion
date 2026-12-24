@@ -57,35 +57,12 @@ func (w *Workbench) DismissOnboarding() {
 	_ = w.app.Settings.SetOnboarding(context.Background(), next)
 }
 
-func (w *Workbench) ExitDemoBoardOnly() {
-	w.demoMode = false
-	if w.demoBoard != nil {
-		w.demoBoard.closeDetail()
-	}
-}
-
-func (w *Workbench) EnterDemoBoard() {
-	if w.IsRestoring() || w.hasOpenModal() {
-		return
-	}
-	if w.demoBoard == nil {
-		w.demoBoard = newDemoBoardState(w.now())
-	}
-	w.demoMode = true
-	w.demoModeEpoch = w.currentDataEpoch()
-}
-
-func (w *Workbench) isDemoModeActive() bool {
-	return w.demoMode && w.demoBoard != nil && w.demoModeEpoch == w.currentDataEpoch()
-}
-
-func (w *Workbench) ExitDemoBoard() {
-	w.ExitDemoBoardOnly()
-	w.NavigateTo(NavFocus)
-}
-
 func (w *Workbench) isTourActive() bool {
 	return w.tourActive && w.tourOpenEpoch == w.currentDataEpoch()
+}
+
+func (w *Workbench) isTourPreviewActive() bool {
+	return w.isTourActive() && w.tourUsingDemo
 }
 
 func (w *Workbench) recordTourTarget(id string, el ui.Element) {
@@ -105,10 +82,7 @@ func (w *Workbench) cancelTour() {
 		return
 	}
 	w.tourActive = false
-	if w.tourUsingDemo {
-		w.ExitDemoBoardOnly()
-		w.tourUsingDemo = false
-	}
+	w.tourUsingDemo = false
 	w.tourTargets = nil
 }
 
@@ -158,7 +132,6 @@ func (w *Workbench) tourShowPage(page NavPage) {
 
 func (w *Workbench) enterTourKanban() {
 	if len(w.activeProjects) > 0 {
-		w.ExitDemoBoardOnly()
 		w.tourUsingDemo = false
 		if w.ActiveProject() == nil || w.ActiveProject().Archived {
 			w.activeProjectID = w.activeProjects[0].ID
@@ -167,16 +140,6 @@ func (w *Workbench) enterTourKanban() {
 		return
 	}
 	w.tourUsingDemo = true
-	if w.demoBoard == nil {
-		w.demoBoard = newDemoBoardState(w.now())
-	} else {
-		w.demoBoard.closeDetail()
-		if w.demoBoard.hasFilters() {
-			w.demoBoard.clearFilters()
-		}
-	}
-	w.demoMode = true
-	w.demoModeEpoch = w.currentDataEpoch()
 }
 
 func (w *Workbench) buildTourSteps() []tourStepSpec {
@@ -190,10 +153,7 @@ func (w *Workbench) buildTourSteps() []tourStepSpec {
 		Shortcut: "⌘1",
 		Body:     "汇总所有项目的待推进任务与进行中投递，每天打开先从这里看重点。",
 		OnEnter: func() {
-			if w.tourUsingDemo || w.demoMode {
-				w.ExitDemoBoardOnly()
-				w.tourUsingDemo = false
-			}
+			w.tourUsingDemo = false
 			w.tourShowPage(NavFocus)
 		},
 	})
@@ -231,10 +191,7 @@ func (w *Workbench) buildTourSteps() []tourStepSpec {
 			Shortcut: "⌘3",
 			Body:     "集中管理投递阶段流转、面试时间线与 Offer 转化率，支持补录历史阶段；不需要时可在设置中无损隐藏。",
 			OnEnter: func() {
-				if w.tourUsingDemo || w.demoMode {
-					w.ExitDemoBoardOnly()
-					w.tourUsingDemo = false
-				}
+				w.tourUsingDemo = false
 				w.tourShowPage(NavJobAll)
 			},
 		})
@@ -288,7 +245,6 @@ func (w *Workbench) StartTour() {
 		return
 	}
 	w.tourReturnPage = w.navPage
-	w.tourReturnDemo = w.isDemoModeActive()
 	w.tourActive = true
 	w.tourStep = 0
 	w.tourUsingDemo = false
@@ -303,7 +259,7 @@ func (w *Workbench) NextTourStep() {
 	}
 	steps := w.buildTourSteps()
 	if w.tourStep+1 >= len(steps) {
-		w.FinishTour(false)
+		w.FinishTour()
 		return
 	}
 	w.tourStep++
@@ -318,14 +274,12 @@ func (w *Workbench) PrevTourStep() {
 	w.applyTourStep()
 }
 
-func (w *Workbench) FinishTour(openDemo bool) {
+func (w *Workbench) FinishTour() {
 	if !w.tourActive {
 		return
 	}
 	sameEpoch := w.tourOpenEpoch == w.currentDataEpoch()
 	returnPage := w.tourReturnPage
-	returnDemo := w.tourReturnDemo
-	usedDemo := w.tourUsingDemo
 
 	w.tourActive = false
 	w.tourUsingDemo = false
@@ -335,20 +289,6 @@ func (w *Workbench) FinishTour(openDemo bool) {
 		w.DismissOnboarding()
 	}
 
-	if openDemo {
-		if sameEpoch && !w.IsRestoring() {
-			w.EnterDemoBoard()
-		}
-		return
-	}
-
-	if usedDemo {
-		w.ExitDemoBoardOnly()
-	}
-	if returnDemo && sameEpoch && !w.IsRestoring() {
-		w.EnterDemoBoard()
-		return
-	}
 	if !w.isTourPageValid(returnPage) {
 		returnPage = NavFocus
 	}
@@ -530,7 +470,7 @@ func (w *Workbench) renderOnboardingTour(c *ui.Context, tk *uiTokens) {
 		if !c.ShortcutRepeated() {
 			switch {
 			case rootBox.OverlayShortcut(0, ui.KeyEscape):
-				w.FinishTour(false)
+				w.FinishTour()
 			case rootBox.OverlayShortcut(0, ui.KeyRight), rootBox.OverlayShortcut(0, ui.KeyEnter):
 				w.NextTourStep()
 			case rootBox.OverlayShortcut(0, ui.KeyLeft):
@@ -651,9 +591,7 @@ func (w *Workbench) renderOnboardingTour(c *ui.Context, tk *uiTokens) {
 					})
 					skipBtn := uiButton(c.Key("tour-skip"), "跳过", buttonProps{Variant: buttonText, Size: sizeSmall}).Label("跳过引导").PaddingX(8).FontSize(13)
 					skipBtn.TextColor(pick(skipBtn.Hovered(), tk.Text, tk.TextSecondary))
-					onClick(skipBtn, func() {
-						w.FinishTour(false)
-					})
+					onClick(skipBtn, w.FinishTour)
 				})
 
 				// Row 2: Title
@@ -682,12 +620,7 @@ func (w *Workbench) renderOnboardingTour(c *ui.Context, tk *uiTokens) {
 							onClick(prevBtn, w.PrevTourStep)
 						}
 						if idx == total-1 {
-							onClick(uiButton(c.Key("tour-try-demo"), "试玩示例看板", buttonProps{Size: sizeSmall}).PaddingX(10).FontSize(13), func() {
-								w.FinishTour(true)
-							})
-							onClick(uiButton(c.Key("tour-finish"), "完成引导", buttonProps{Variant: buttonPrimary, Size: sizeSmall}).PaddingX(10).FontSize(13), func() {
-								w.FinishTour(false)
-							})
+							onClick(uiButton(c.Key("tour-finish"), "完成引导", buttonProps{Variant: buttonPrimary, Size: sizeSmall}).PaddingX(10).FontSize(13), w.FinishTour)
 						} else {
 							onClick(uiButton(c.Key("tour-next"), "下一步", buttonProps{Variant: buttonPrimary, Size: sizeSmall}).PaddingX(10).FontSize(13), w.NextTourStep)
 						}

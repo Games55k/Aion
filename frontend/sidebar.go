@@ -59,7 +59,7 @@ func (w *Workbench) renderTopbarTools(c *ui.Context, tk *uiTokens, iconBtn func(
 		}
 
 		trashBtn := ui.ButtonBase(c.Key("topbar-trash")).Height(32).MinWidth(32).PaddingX(4).Gap(2).Radius(16).Center().Cursor(ui.CursorPointer).Label("回收站")
-		trashActive := !w.demoMode && w.navPage == NavTrash
+		trashActive := !w.isTourPreviewActive() && w.navPage == NavTrash
 		if trashActive || trashBtn.Hovered() {
 			trashBtn.Background(tk.GlassSelection())
 		}
@@ -98,14 +98,15 @@ func (w *Workbench) renderTopNavCapsule(c *ui.Context, tk *uiTokens) {
 		onTap                   func()
 	}
 	countStr := func(n int) string { return pick(n > 0, strconv.Itoa(n), "") }
-	tabs := []navTabSpec{{"focus", "今天", "聚焦", countStr(w.focusBadgeCount()), iconTarget(), !w.demoMode && w.navPage == NavFocus, func() { w.NavigateTo(NavFocus) }}}
+	tourPreview := w.isTourPreviewActive()
+	tabs := []navTabSpec{{"focus", "今天", "聚焦", countStr(w.focusBadgeCount()), iconTarget(), !tourPreview && w.navPage == NavFocus, func() { w.NavigateTo(NavFocus) }}}
 	if w.IsModuleVisible("projects") {
-		tabs = append(tabs, navTabSpec{"projects", "项目", "切换模块 项目", "", iconFolderKanban(), (!w.demoMode && isProjectNavPage(w.navPage)) || (w.isTourActive() && w.tourUsingDemo), func() { w.SwitchModule("projects") }})
+		tabs = append(tabs, navTabSpec{"projects", "项目", "切换模块 项目", "", iconFolderKanban(), isProjectNavPage(w.navPage) || tourPreview, func() { w.SwitchModule("projects") }})
 	}
 	if w.IsModuleVisible("job_applications") {
-		tabs = append(tabs, navTabSpec{"jobs", "求职", "切换模块 求职", countStr(w.jobStats.Active), iconBriefcase(), !w.demoMode && isJobNavPage(w.navPage), func() { w.SwitchModule("job_applications") }})
+		tabs = append(tabs, navTabSpec{"jobs", "求职", "切换模块 求职", countStr(w.jobStats.Active), iconBriefcase(), !tourPreview && isJobNavPage(w.navPage), func() { w.SwitchModule("job_applications") }})
 	}
-	tabs = append(tabs, navTabSpec{"settings", "设置", "设置", "", iconSettings(), !w.demoMode && w.navPage == NavSettings, func() { w.NavigateTo(NavSettings) }})
+	tabs = append(tabs, navTabSpec{"settings", "设置", "设置", "", iconSettings(), !tourPreview && w.navPage == NavSettings, func() { w.NavigateTo(NavSettings) }})
 
 	// The selection is one element of the capsule, which follows the active
 	// tab's box of the last frame, relative to the capsule's.
@@ -163,7 +164,6 @@ func (w *Workbench) handleCreateMenuChoice(chosen string) {
 		return
 	}
 	w.topMenuOpen = false
-	w.ExitDemoBoardOnly()
 	switch chosen {
 	case "new-task":
 		if w.ActiveProject() == nil && len(w.activeProjects) > 0 {

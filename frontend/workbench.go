@@ -279,13 +279,9 @@ type Workbench struct {
 	cmdPaletteState
 
 	onboarding     backend.OnboardingState
-	demoMode       bool
-	demoModeEpoch  uint64
-	demoBoard      *demoBoardState
 	tourActive     bool
 	tourStep       int
 	tourReturnPage NavPage
-	tourReturnDemo bool
 	tourUsingDemo  bool
 	tourOpenEpoch  uint64
 	tourTargets    map[string]ui.Rect
@@ -710,7 +706,6 @@ func (w *Workbench) SelectProject(projectID string) {
 		return
 	}
 	w.cancelTour()
-	w.ExitDemoBoardOnly()
 	if w.activeProjectID != projectID {
 		w.clearBoardCache()
 		w.activeProjectID, w.searchQuery, w.priorityFilter, w.tagFilters = projectID, "", "", nil
@@ -744,7 +739,6 @@ func (w *Workbench) SwitchModule(modID string) {
 	if w.IsRestoring() || modID == "" || !w.IsModuleVisible(modID) {
 		return
 	}
-	w.ExitDemoBoardOnly()
 	w.rememberNavPage(w.navPage)
 	if (w.activeModule == modID && !w.IsGlobalPage()) || w.flushPendingOrRevealDraft() != nil {
 		return
@@ -768,7 +762,6 @@ func (w *Workbench) NavigateTo(page NavPage) {
 	if w.IsRestoring() {
 		return
 	}
-	w.ExitDemoBoardOnly()
 	prev := w.navPage
 	w.rememberNavPage(prev)
 	if w.flushPendingOrRevealDraft() != nil {
@@ -817,7 +810,6 @@ func (w *Workbench) hasOpenModal() bool {
 		w.jobCreateOpen || w.jobDetailModalOpen() || w.jobCloseOpen || w.jobReopenOpen ||
 		w.trashParentErrModalOpen || w.confirmPermDeleteOpen || w.confirmClearTrashOpen ||
 		w.confirmRestoreOpen || w.cmdPaletteOpen || w.updateModalOpen ||
-		(w.isDemoModeActive() && w.demoBoard.detailOpen()) ||
 		w.isTourActive()
 }
 
@@ -825,7 +817,6 @@ func (w *Workbench) OpenSettings() {
 	if w.hasOpenModal() {
 		return
 	}
-	w.ExitDemoBoardOnly()
 	if w.navPage != NavSettings {
 		w.NavigateTo(NavSettings)
 	}
@@ -1420,7 +1411,6 @@ func (w *Workbench) SubmitTaskModal() bool {
 		return false
 	}
 	w.taskModalOpen = false
-	w.ExitDemoBoardOnly()
 	w.ReloadProjects()
 	w.ReloadFocusTasks()
 	if w.activeProjectID != targetProjectID || w.navPage != NavProjectBoard {
@@ -1907,7 +1897,6 @@ func (w *Workbench) RequestRestoreBackup(zipPath string) {
 
 func (w *Workbench) applyRestoredState(res backup.RestoreResult) {
 	w.cancelTour()
-	w.ExitDemoBoardOnly()
 	w.lastRestoreResult, w.lastRestoreError, w.backupExportErr, w.attachmentExportErr = &res, "", "", ""
 	clear(w.settingErrors)
 	lockedSet(&w.mu, &w.lastAsyncErr, "")
@@ -1944,7 +1933,6 @@ func (w *Workbench) TriggerRestoreBackup() {
 	w.confirmRestoreOpen = false
 	if zipPath := strings.TrimSpace(w.pendingRestoreZip); zipPath != "" {
 		w.cancelTour()
-		w.ExitDemoBoardOnly()
 		w.taskModalOpen, w.projectModalOpen = false, false
 		w.setRestoring(true)
 		if !w.runAsyncTask("正在校验备份包并执行完整恢复...", func(ctx context.Context) func() {
@@ -2002,9 +1990,6 @@ func (w *Workbench) View(c *ui.Context) {
 	if w.tourActive && !w.isTourActive() {
 		w.cancelTour()
 	}
-	if w.demoMode && !w.isDemoModeActive() {
-		w.ExitDemoBoardOnly()
-	}
 	if w.isTourActive() {
 		if w.tourTargets == nil {
 			w.tourTargets = make(map[string]ui.Rect)
@@ -2013,7 +1998,8 @@ func (w *Workbench) View(c *ui.Context) {
 		}
 	}
 	topHeight := topbarHeight(c)
-	underBar := !w.isDemoModeActive() && scrollsUnderTopbar(w.navPage) && !w.hasSettingErrors()
+	tourPreview := w.isTourPreviewActive()
+	underBar := !tourPreview && scrollsUnderTopbar(w.navPage) && !w.hasSettingErrors()
 	w.contentTopInset = pick(underBar, topHeight, 0)
 	root := ui.Box(c).Fill().Background(tk.BgLayout).TextColor(tk.Text).FontSize(tk.FontSize)
 	w.themeSweep.attachCapture(root)
@@ -2030,7 +2016,7 @@ func (w *Workbench) View(c *ui.Context) {
 		host := ui.Column(c).Fill().PaddingTop(pick(underBar, 0, topHeight))
 		host.Children(func() {
 			w.renderSettingErrors(c)
-			group := pick(w.isDemoModeActive(), "projects", topNavGroupKey(w.navPage))
+			group := pick(tourPreview, "projects", topNavGroupKey(w.navPage))
 			lastGroup := ui.Local(host, "last-module", func() string { return group })
 			request := moduleFocusRequest(c)
 			*request = *lastGroup != group && !w.hasOpenModal() && !w.projectsFocusBoard && w.projectsRestoreFocusID == ""
@@ -2038,11 +2024,8 @@ func (w *Workbench) View(c *ui.Context) {
 			index := slices.Index([]string{"focus", "projects", "jobs", "settings", "trash"}, group)
 			pane := ui.Column(c.Key("workspace-tab-" + group)).Grow(1).Basis(0).MinWidth(0).MinHeight(0).AlignSelf(ui.Stretch).Background(tk.BgLayout)
 			tabPane(c, host, pane, index, w.navigationKeyboard).Children(func() {
-				if w.isDemoModeActive() {
-					w.renderDemoBoardView(c, tk, w.demoBoard, func() {
-						w.ExitDemoBoardOnly()
-						w.OpenCreateProjectModal()
-					}, w.ExitDemoBoard)
+				if tourPreview {
+					w.renderTourPreviewBoard(c, tk)
 					return
 				}
 				switch w.navPage {
@@ -2081,8 +2064,5 @@ func (w *Workbench) View(c *ui.Context) {
 	w.renderSettingsModals(c, tk)
 	w.renderCommandPaletteModal(c, tk)
 	w.renderUpdateModal(c, tk)
-	if w.isDemoModeActive() {
-		w.renderDemoTaskDetailModal(c, tk, w.demoBoard)
-	}
 	w.renderOnboardingTour(c, tk)
 }

@@ -97,7 +97,6 @@ func (w *Workbench) buildCommandPaletteItems(rawQuery string) []paletteItem {
 	addCmd("settings", "打开全局设置", "settings preferences backup mcp 设置 备份", "⌘,", iconSettings(), func() { w.NavigateTo(NavSettings) })
 	addCmd("feedback", "反馈与建议 (GitHub Issues)", "feedback issue bug github 反馈 建议 报错", "", iconMessageSquare(), w.OpenFeedbackPage)
 	addCmd("tour", "开始功能引导", "tour guide quick start onboarding help 功能引导 引导 快速开始 新手 帮助", "", iconSparkles(), w.StartTour)
-	addCmd("demo-board", "查看示例看板", "demo sample mock kanban board preview 示例 看板 试玩 演示", "", iconFolderKanban(), w.EnterDemoBoard)
 
 	if showProjects {
 		maxProj, maxTasks := pick(q != "", 8, 4), pick(q != "", 10, 4)

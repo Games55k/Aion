@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -72,21 +70,7 @@ func assertEmptyOnboardingDB(t *testing.T, app *backend.App) {
 	}
 }
 
-func clickHoverActionOnDemoCard(t *testing.T, tt *ui.Tester, cardLabel, actionLabel string) {
-	t.Helper()
-	rect, ok := tt.Find(cardLabel)
-	if !ok {
-		t.Fatalf("could not find demo card %q; texts=%v", cardLabel, tt.Texts())
-	}
-	tt.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
-	tt.Frame()
-	if err := tt.Click(actionLabel); err != nil {
-		t.Fatalf("click %q after hovering %q: %v", actionLabel, cardLabel, err)
-	}
-	tt.Frame()
-}
-
-// Fresh DB launch auto-starts the 6-step Spotlight Arrow Tour without any inline Quick Start card on Today, uses temporary in-memory demo Kanban for 0-project users, persists dismissal on finish, and skips auto-tour on reopen.
+// Fresh DB launch auto-starts the 6-step Spotlight Arrow Tour without any inline Quick Start card on Today, uses a read-only in-memory preview Kanban for 0-project users, persists dismissal on finish, and skips auto-tour on reopen.
 func TestOnboardingSpotlightTourFreshLaunchAndFullFlow(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
@@ -104,27 +88,27 @@ func TestOnboardingSpotlightTourFreshLaunchAndFullFlow(t *testing.T) {
 		t.Fatalf("expected top-tab-focus target bounds recorded, got %+v", wb.tourTargets)
 	}
 
-	// Step 1 -> Step 2 (projects): 0-project user temporarily enters pure in-memory demo board.
+	// Step 1 -> Step 2 (projects): 0-project user temporarily sees read-only in-memory preview Kanban.
 	if err := tt.Click("下一步"); err != nil {
 		t.Fatalf("click 下一步 to Step 2: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if wb.tourStep != 1 || !wb.tourUsingDemo || !wb.isDemoModeActive() {
-		t.Fatalf("Step 2 state mismatch: step=%d tourUsingDemo=%v demoActive=%v", wb.tourStep, wb.tourUsingDemo, wb.isDemoModeActive())
+	if wb.tourStep != 1 || !wb.tourUsingDemo || !wb.isTourPreviewActive() {
+		t.Fatalf("Step 2 state mismatch: step=%d tourUsingDemo=%v preview=%v", wb.tourStep, wb.tourUsingDemo, wb.isTourPreviewActive())
 	}
 	if !tt.HasText("多项目三列看板") || !tt.HasText("2 / 6") {
 		t.Fatalf("expected Step 2 content, got %v", tt.Texts())
 	}
 
-	// Step 2 -> Step 3 (task-card): spotlights rich demo-task-detail card.
+	// Step 2 -> Step 3 (task-card): spotlights rich preview card.
 	if err := tt.Click("下一步"); err != nil {
 		t.Fatalf("click 下一步 to Step 3: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if wb.tourStep != 2 || !wb.tourUsingDemo || !wb.isDemoModeActive() {
-		t.Fatalf("Step 3 state mismatch: step=%d tourUsingDemo=%v demoActive=%v", wb.tourStep, wb.tourUsingDemo, wb.isDemoModeActive())
+	if wb.tourStep != 2 || !wb.tourUsingDemo || !wb.isTourPreviewActive() {
+		t.Fatalf("Step 3 state mismatch: step=%d tourUsingDemo=%v preview=%v", wb.tourStep, wb.tourUsingDemo, wb.isTourPreviewActive())
 	}
 	if !tt.HasText("任务详情与子任务") || !tt.HasText("3 / 6") {
 		t.Fatalf("expected Step 3 content, got %v", tt.Texts())
@@ -133,27 +117,27 @@ func TestOnboardingSpotlightTourFreshLaunchAndFullFlow(t *testing.T) {
 		t.Fatalf("expected board-highlight-card target recorded on Step 3, got %+v", wb.tourTargets)
 	}
 
-	// Step 3 -> Step 4 (jobs): exits temporary demo board and switches to NavJobAll.
+	// Step 3 -> Step 4 (jobs): exits temporary preview board and switches to NavJobAll.
 	if err := tt.Click("下一步"); err != nil {
 		t.Fatalf("click 下一步 to Step 4: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if wb.tourStep != 3 || wb.tourUsingDemo || wb.demoMode || wb.navPage != NavJobAll {
-		t.Fatalf("Step 4 state mismatch: step=%d usingDemo=%v demoMode=%v page=%q", wb.tourStep, wb.tourUsingDemo, wb.demoMode, wb.navPage)
+	if wb.tourStep != 3 || wb.tourUsingDemo || wb.isTourPreviewActive() || wb.navPage != NavJobAll {
+		t.Fatalf("Step 4 state mismatch: step=%d usingDemo=%v preview=%v page=%q", wb.tourStep, wb.tourUsingDemo, wb.isTourPreviewActive(), wb.navPage)
 	}
 	if !tt.HasText("求职投递追踪") || !tt.HasText("4 / 6") {
 		t.Fatalf("expected Step 4 content, got %v", tt.Texts())
 	}
 
-	// Step 4 -> Step 3 via 上一步 re-enters temporary demo Kanban cleanly.
+	// Step 4 -> Step 3 via 上一步 re-enters temporary preview Kanban cleanly.
 	if err := tt.Click("上一步"); err != nil {
 		t.Fatalf("click 上一步 back to Step 3: %v", err)
 	}
 	tt.Frame()
 	tt.Frame()
-	if wb.tourStep != 2 || !wb.tourUsingDemo || !wb.isDemoModeActive() {
-		t.Fatalf("back-navigation to Step 3 failed: step=%d usingDemo=%v demoActive=%v", wb.tourStep, wb.tourUsingDemo, wb.isDemoModeActive())
+	if wb.tourStep != 2 || !wb.tourUsingDemo || !wb.isTourPreviewActive() {
+		t.Fatalf("back-navigation to Step 3 failed: step=%d usingDemo=%v preview=%v", wb.tourStep, wb.tourUsingDemo, wb.isTourPreviewActive())
 	}
 
 	// Advance Step 3 -> Step 4 -> Step 5 -> Step 6 via keyboard Right arrow.
@@ -175,8 +159,8 @@ func TestOnboardingSpotlightTourFreshLaunchAndFullFlow(t *testing.T) {
 	if wb.tourStep != 5 || !tt.HasText("随时快速新建") || !tt.HasText("6 / 6") {
 		t.Fatalf("Step 6 mismatch: step=%d texts=%v", wb.tourStep, tt.Texts())
 	}
-	if !tt.HasText("试玩示例看板") || !tt.HasText("完成引导") {
-		t.Fatalf("expected final step buttons 试玩示例看板 and 完成引导, got %v", tt.Texts())
+	if tt.HasText("试玩示例看板") || !tt.HasText("完成引导") {
+		t.Fatalf("expected final step to show 完成引导 without 试玩示例看板, got %v", tt.Texts())
 	}
 	if _, ok := wb.tourTargets["topbar-create-menu"]; !ok {
 		t.Fatalf("expected topbar-create-menu target recorded")
@@ -188,8 +172,8 @@ func TestOnboardingSpotlightTourFreshLaunchAndFullFlow(t *testing.T) {
 	}
 	tt.Frame()
 
-	if wb.isTourActive() || wb.tourActive || wb.demoMode || wb.navPage != NavFocus || !wb.onboarding.Dismissed {
-		t.Fatalf("post-finish state mismatch: active=%v demo=%v page=%q state=%+v", wb.tourActive, wb.demoMode, wb.navPage, wb.onboarding)
+	if wb.isTourActive() || wb.tourActive || wb.isTourPreviewActive() || wb.navPage != NavFocus || !wb.onboarding.Dismissed {
+		t.Fatalf("post-finish state mismatch: active=%v preview=%v page=%q state=%+v", wb.tourActive, wb.isTourPreviewActive(), wb.navPage, wb.onboarding)
 	}
 	if tt.HasText("快速开始") {
 		t.Fatalf("Today view must not render inline Quick Start card")
@@ -215,37 +199,7 @@ func TestOnboardingSpotlightTourFreshLaunchAndFullFlow(t *testing.T) {
 	}
 }
 
-// Clicking 试玩示例看板 on the final step dismisses onboarding and leaves the user in the interactive pure in-memory Demo Board with zero SQLite writes.
-func TestOnboardingSpotlightTourTryDemoOnFinalStep(t *testing.T) {
-	ctx := context.Background()
-	app, wb, tt := openTestWorkbenchWithOnboarding(t, t.TempDir(), Host{})
-	tt.Frame()
-
-	steps := wb.buildTourSteps()
-	for range len(steps) - 1 {
-		wb.NextTourStep()
-	}
-	tt.Frame()
-	tt.Frame()
-
-	if err := tt.Click("试玩示例看板"); err != nil {
-		t.Fatalf("click 试玩示例看板 on final step: %v", err)
-	}
-	tt.Frame()
-
-	if wb.tourActive || !wb.isDemoModeActive() || !wb.onboarding.Dismissed {
-		t.Fatalf("expected tour closed and demo board active: tourActive=%v demoActive=%v dismissed=%v", wb.tourActive, wb.isDemoModeActive(), wb.onboarding.Dismissed)
-	}
-	if !tt.HasText("欢迎使用 Aion（示例）") {
-		t.Fatalf("expected demo board rendered after 试玩示例看板")
-	}
-	if st, present, err := app.Settings.Onboarding(ctx); err != nil || !present || !st.Dismissed {
-		t.Fatalf("expected dismissed persisted after 试玩示例看板: state=%+v present=%v err=%v", st, present, err)
-	}
-	assertEmptyOnboardingDB(t, app)
-}
-
-// Existing-user upgrade with hidden job_applications auto-starts the spotlight tour once, skips the hidden jobs step, spotlights the real project board without entering demo mode, preserves all workspace data, and returns to the project board on finish.
+// Existing-user upgrade with hidden job_applications auto-starts the spotlight tour once, skips the hidden jobs step, spotlights the real project board without entering preview mode, preserves all workspace data, and returns to the project board on finish.
 func TestOnboardingExistingUserUpgradePreservesWorkspace(t *testing.T) {
 	ctx := context.Background()
 	dataDir := t.TempDir()
@@ -300,11 +254,11 @@ func TestOnboardingExistingUserUpgradePreservesWorkspace(t *testing.T) {
 		t.Fatalf("expected 5 steps when job_applications is hidden, got %v", tt.Texts())
 	}
 
-	// Step 2 & Step 3 use the real project board (NOT demo mode) and spotlight the real first card.
+	// Step 2 & Step 3 use the real project board (NOT preview mode) and spotlight the real first card.
 	wb.NextTourStep()
 	tt.Frame()
-	if wb.demoMode || wb.tourUsingDemo || wb.navPage != NavProjectBoard || wb.activeProjectID != proj1.ID {
-		t.Fatalf("Step 2 for existing user must show real board: demo=%v usingDemo=%v page=%q active=%q", wb.demoMode, wb.tourUsingDemo, wb.navPage, wb.activeProjectID)
+	if wb.isTourPreviewActive() || wb.tourUsingDemo || wb.navPage != NavProjectBoard || wb.activeProjectID != proj1.ID {
+		t.Fatalf("Step 2 for existing user must show real board: preview=%v usingDemo=%v page=%q active=%q", wb.isTourPreviewActive(), wb.tourUsingDemo, wb.navPage, wb.activeProjectID)
 	}
 	wb.NextTourStep()
 	tt.Frame()
@@ -589,202 +543,43 @@ func TestOnboardingReentryViaCommandPaletteAndSettings(t *testing.T) {
 	}
 }
 
-// Mock Demo Kanban supports reorder, cross-column move, priority change, tag/search filtering, detail drawer subtasks & Markdown preview/source toggle, reset, and exit with zero SQLite writes.
-func TestOnboardingDemoKanbanInteractionsAndZeroPersistence(t *testing.T) {
-	fixedNow := func() time.Time { return time.Date(2026, 12, 24, 10, 0, 0, 0, time.Local) }
-	app, wb, tt := openTestWorkbench(t, t.TempDir(), Host{Now: fixedNow})
-	tt.Frame()
-
-	assertEmptyOnboardingDB(t, app)
-
-	// Enter demo mode via ⌘K command palette.
-	tt.Key(ui.Cmd, ui.KeyK)
-	tt.Frame()
-	tt.Type("查看示例看板")
-	tt.Frame()
-	tt.Key(0, ui.KeyEnter)
-	tt.Frame()
-	if !wb.isDemoModeActive() || wb.demoBoard == nil {
-		t.Fatalf("expected demo mode active after ⌘K 查看示例看板")
-	}
-	if !tt.HasText("欢迎使用 Aion（示例）") || !tt.HasText("示例看板（Mock 预览）· 纯内存试玩，退出后不保存任何数据") {
-		t.Fatalf("expected demo banner & project pill visible, got %v", tt.Texts())
-	}
-
-	// Step reorder within Planned column.
-	planned := wb.demoBoard.filteredByStatus[columnOrder(model.Planned)]
-	if len(planned) != 2 || planned[0].ID != "demo-task-drag" || planned[1].ID != "demo-task-shortcuts" {
-		t.Fatalf("unexpected initial planned demo tasks: %+v", planned)
-	}
-	clickHoverActionOnDemoCard(t, tt, "示例任务卡片 试试把我拖到「进行中」", "示例下移 试试把我拖到「进行中」")
-	planned = wb.demoBoard.filteredByStatus[columnOrder(model.Planned)]
-	if len(planned) != 2 || planned[0].ID != "demo-task-shortcuts" || planned[1].ID != "demo-task-drag" {
-		t.Fatalf("expected step reorder to swap Planned tasks, got %+v", planned)
-	}
-
-	// Quick-move card across columns (Planned -> InProgress).
-	clickHoverActionOnDemoCard(t, tt, "示例任务卡片 试试把我拖到「进行中」", "示例移至进行中 试试把我拖到「进行中」")
-	inProg := wb.demoBoard.filteredByStatus[columnOrder(model.InProgress)]
-	if len(inProg) != 2 || !slices.ContainsFunc(inProg, func(task model.Task) bool { return task.ID == "demo-task-drag" }) {
-		t.Fatalf("expected demo-task-drag moved to InProgress, got %+v", inProg)
-	}
-
-	// Change priority via card priority dropdown.
-	if err := tt.Click("切换示例优先级 试试把我拖到「进行中」"); err != nil {
-		t.Fatalf("open demo priority menu: %v", err)
-	}
-	tt.Frame()
-	if err := tt.Click("紧急"); err != nil {
-		t.Fatalf("choose 紧急 priority in demo menu: %v", err)
-	}
-	tt.Frame()
-	if got := wb.demoBoard.taskPriorityByID("demo-task-drag"); got != model.Urgent {
-		t.Fatalf("expected demo-task-drag priority updated to urgent, got %q", got)
-	}
-
-	// Tag filter and clear.
-	if err := tt.Click("筛选示例标签 引导"); err != nil {
-		t.Fatalf("click demo tag filter 引导: %v", err)
-	}
-	tt.Frame()
-	totalFiltered := len(wb.demoBoard.filteredByStatus[0]) + len(wb.demoBoard.filteredByStatus[1]) + len(wb.demoBoard.filteredByStatus[2])
-	if totalFiltered != 1 || !tt.HasText("试试把我拖到「进行中」") || tt.HasText("退出示例后不会留下任何残留数据") {
-		t.Fatalf("demo tag filter mismatch: count=%d", totalFiltered)
-	}
-	if err := tt.Click("清除示例筛选"); err != nil {
-		t.Fatalf("click 清除示例筛选 after tag filter: %v", err)
-	}
-	tt.Frame()
-
-	// Search filter and clear.
-	if err := tt.Click("搜索示例任务"); err != nil {
-		t.Fatalf("click 搜索示例任务: %v", err)
-	}
-	tt.Type("Markdown")
-	tt.Frame()
-	totalFiltered = len(wb.demoBoard.filteredByStatus[0]) + len(wb.demoBoard.filteredByStatus[1]) + len(wb.demoBoard.filteredByStatus[2])
-	if totalFiltered != 1 || !tt.HasText("点开我：体验 Markdown 与子任务") {
-		t.Fatalf("demo search filter mismatch: count=%d", totalFiltered)
-	}
-	if err := tt.Click("清除示例筛选"); err != nil {
-		t.Fatalf("click 清除示例筛选 after search: %v", err)
-	}
-	tt.Frame()
-
-	// Open detail drawer, toggle subtask checkbox, and toggle 预览 / 源码.
-	if err := tt.Click("示例任务卡片 点开我：体验 Markdown 与子任务"); err != nil {
-		t.Fatalf("open demo task detail drawer: %v", err)
-	}
-	tt.Frame()
-	if !wb.demoBoard.detailOpen() || !tt.HasText("子任务 (1/3)") || !tt.HasText("33%") {
-		t.Fatalf("expected demo detail drawer open with 1/3 (33%%), open=%v texts=%v", wb.demoBoard.detailOpen(), tt.Texts())
-	}
-	if err := tt.Click("勾选示例子任务 勾选这条子任务看看进度条变化"); err != nil {
-		t.Fatalf("toggle demo subtask checkbox: %v", err)
-	}
-	tt.Frame()
-	if !tt.HasText("子任务 (2/3)") || !tt.HasText("67%") {
-		t.Fatalf("expected subtask progress updated to 2/3 (67%%), got %v", tt.Texts())
-	}
-
-	if err := tt.Click("源码"); err != nil {
-		t.Fatalf("switch demo markdown to 源码: %v", err)
-	}
-	tt.Frame()
-	if wb.demoBoard.mdMode != 1 || !slices.ContainsFunc(tt.Texts(), func(s string) bool { return strings.Contains(s, "## 任务详情支持完整 Markdown") }) {
-		t.Fatalf("expected raw markdown source in 源码 mode, mdMode=%d", wb.demoBoard.mdMode)
-	}
-	if err := tt.Click("预览"); err != nil {
-		t.Fatalf("switch demo markdown back to 预览: %v", err)
-	}
-	tt.Frame()
-	if wb.demoBoard.mdMode != 0 {
-		t.Fatalf("expected mdMode == 0 after switching back to 预览, got %d", wb.demoBoard.mdMode)
-	}
-	if err := tt.Click("关闭示例任务详情"); err != nil {
-		t.Fatalf("close demo task detail drawer: %v", err)
-	}
-	tt.Frame()
-	if wb.demoBoard.detailOpen() {
-		t.Fatalf("expected demo detail drawer closed")
-	}
-
-	// Reset demo restores initial state.
-	if err := tt.Click("重置示例"); err != nil {
-		t.Fatalf("click 重置示例: %v", err)
-	}
-	tt.Frame()
-	if len(wb.demoBoard.filteredByStatus[columnOrder(model.Planned)]) != 2 ||
-		len(wb.demoBoard.filteredByStatus[columnOrder(model.InProgress)]) != 1 ||
-		len(wb.demoBoard.filteredByStatus[columnOrder(model.Done)]) != 1 ||
-		wb.demoBoard.taskPriorityByID("demo-task-drag") != model.High {
-		t.Fatalf("demo reset did not restore initial board state")
-	}
-
-	// Exit demo via 退出示例 button.
-	if err := tt.Click("退出示例"); err != nil {
-		t.Fatalf("click 退出示例: %v", err)
-	}
-	tt.Frame()
-	if wb.isDemoModeActive() || wb.demoMode || wb.navPage != NavFocus {
-		t.Fatalf("exit demo via 退出示例 mismatch: active=%v mode=%v page=%q", wb.isDemoModeActive(), wb.demoMode, wb.navPage)
-	}
-
-	// Re-enter demo and exit via topbar navigation.
-	wb.EnterDemoBoard()
-	tt.Frame()
-	if !wb.isDemoModeActive() {
-		t.Fatalf("expected demo active before topbar exit")
-	}
-	if err := tt.Click("设置"); err != nil {
-		t.Fatalf("click topbar 设置 to exit demo: %v", err)
-	}
-	tt.Frame()
-	if wb.isDemoModeActive() || wb.demoMode || wb.navPage != NavSettings {
-		t.Fatalf("exit demo via topbar nav mismatch: active=%v mode=%v page=%q", wb.isDemoModeActive(), wb.demoMode, wb.navPage)
-	}
-
-	// Verify 100% pure in-memory isolation: 0 records written to SQLite.
-	assertEmptyOnboardingDB(t, app)
-}
-
-// Programmatic actions and bumpDataEpoch cleanly cancel an active tour and temporary demo mode, stale taskModalOpenEpoch is rejected, and corrupt or future app.onboarding values safely degrade to dismissed.
+// Programmatic actions and bumpDataEpoch cleanly cancel an active tour and temporary preview mode, stale taskModalOpenEpoch is rejected, and corrupt or future app.onboarding values safely degrade to dismissed.
 func TestOnboardingRestoreEpochCancellationAndCorruptDegradationSafety(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Programmatic cancellation (OpenCreateProjectModal, OpenCreateTaskModal, OpenJobCreateModal, SelectProject, bumpDataEpoch).
+	// 1. Programmatic cancellation (OpenCreateProjectModal, OpenJobCreateModal, bumpDataEpoch).
 	app, wb, tt := openTestWorkbenchWithOnboarding(t, t.TempDir(), Host{})
 	tt.Frame()
-	wb.NextTourStep() // enters temporary demo board
+	wb.NextTourStep() // enters temporary preview board
 	tt.Frame()
-	if !wb.isTourActive() || !wb.tourUsingDemo || !wb.demoMode {
-		t.Fatalf("expected active tour with temporary demo before cancellation")
+	if !wb.isTourActive() || !wb.tourUsingDemo || !wb.isTourPreviewActive() {
+		t.Fatalf("expected active tour with temporary preview before cancellation")
 	}
 	wb.OpenCreateProjectModal()
-	if wb.tourActive || wb.tourUsingDemo || wb.demoMode || !wb.projectModalOpen {
-		t.Fatalf("OpenCreateProjectModal did not cleanly cancel tour: tour=%v usingDemo=%v demo=%v modal=%v", wb.tourActive, wb.tourUsingDemo, wb.demoMode, wb.projectModalOpen)
+	if wb.tourActive || wb.tourUsingDemo || wb.isTourPreviewActive() || !wb.projectModalOpen {
+		t.Fatalf("OpenCreateProjectModal did not cleanly cancel tour: tour=%v usingDemo=%v preview=%v modal=%v", wb.tourActive, wb.tourUsingDemo, wb.isTourPreviewActive(), wb.projectModalOpen)
 	}
 	wb.projectModalOpen = false
 
 	wb.StartTour()
 	wb.NextTourStep()
 	wb.OpenJobCreateModal()
-	if wb.tourActive || wb.tourUsingDemo || wb.demoMode || !wb.jobCreateOpen {
+	if wb.tourActive || wb.tourUsingDemo || wb.isTourPreviewActive() || !wb.jobCreateOpen {
 		t.Fatalf("OpenJobCreateModal did not cleanly cancel tour")
 	}
 	wb.jobCreateOpen = false
 
-	// Stale tourOpenEpoch after bumpDataEpoch exits tour & temporary demo cleanly.
+	// Stale tourOpenEpoch after bumpDataEpoch exits tour & temporary preview cleanly.
 	wb.StartTour()
 	wb.NextTourStep()
 	tt.Frame()
 	wb.bumpDataEpoch()
-	if wb.isTourActive() || wb.isDemoModeActive() {
-		t.Fatalf("expected tour and demo inactive immediately after bumpDataEpoch")
+	if wb.isTourActive() || wb.isTourPreviewActive() {
+		t.Fatalf("expected tour and preview inactive immediately after bumpDataEpoch")
 	}
 	tt.Frame()
-	if wb.tourActive || wb.demoMode || tt.HasText("欢迎使用 Aion（示例）") {
-		t.Fatalf("expected View to cancel stale tour/demo after bumpDataEpoch, tour=%v demo=%v", wb.tourActive, wb.demoMode)
+	if wb.tourActive || wb.tourUsingDemo || tt.HasText("示例项目") {
+		t.Fatalf("expected View to cancel stale tour/preview after bumpDataEpoch, tour=%v usingDemo=%v", wb.tourActive, wb.tourUsingDemo)
 	}
 
 	// Stale taskModalOpenEpoch rejected.
@@ -846,7 +641,7 @@ func TestOnboardingRestoreEpochCancellationAndCorruptDegradationSafety(t *testin
 	}
 }
 
-// Narrow 900x700 viewport with ReduceMotion enabled renders every Spotlight Arrow Tour step, zero-project modal, Demo Kanban, and Demo Detail drawer cleanly in both Light and Dark themes without panic or horizontal overflow.
+// Narrow 900x700 viewport with ReduceMotion enabled renders every Spotlight Arrow Tour step and zero-project modal cleanly in both Light and Dark themes without panic or horizontal overflow.
 func TestOnboardingNarrowViewportReduceMotionAndThemesRenderSafely(t *testing.T) {
 	fixedNow := func() time.Time { return time.Date(2026, 12, 24, 10, 0, 0, 0, time.Local) }
 	const viewW, viewH = 900, 700
@@ -886,7 +681,7 @@ func TestOnboardingNarrowViewportReduceMotionAndThemesRenderSafely(t *testing.T)
 					wb.NextTourStep()
 				}
 			}
-			wb.FinishTour(false)
+			wb.FinishTour()
 			tt.Frame()
 
 			// 2. Zero-project Create Task modal.
@@ -894,14 +689,6 @@ func TestOnboardingNarrowViewportReduceMotionAndThemesRenderSafely(t *testing.T)
 			assertInViewport("zero-project-modal", "所属项目 *", "任务标题 *", "创建任务")
 			wb.taskModalOpen = false
 			tt.Frame()
-
-			// 3. Mock Demo Kanban board.
-			wb.EnterDemoBoard()
-			assertInViewport("demo-board", "欢迎使用 Aion（示例）", "创建我的项目", "退出示例", "示例任务卡片 试试把我拖到「进行中」")
-
-			// 4. Demo Task Detail drawer.
-			wb.demoBoard.selectedTaskID = "demo-task-detail"
-			assertInViewport("demo-detail", "示例任务详情", "子任务 (1/3)", "源码")
 		})
 	}
 }
